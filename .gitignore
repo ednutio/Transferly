@@ -14,6 +14,7 @@ bot/db/*.db
 bot/db/*.db-*
 api/data/*.sqlite
 api/data/*.sqlite-*
+api/data/generated-assets/
 .playwright-mcp/
 
 # Local browser QA artifacts
@@ -27,3 +28,5 @@ test-results/
 **/test-results/
 .vercel
 .env*
+!.env.example
+!**/.env.example

@@ -6,7 +6,7 @@ process.env.ADMIN_TELEGRAM_USERNAME ||= "admin";
 process.env.API_URL ||= "http://localhost:3000";
 process.env.BOT_TOKEN ||= "123456:test-token";
 process.env.ADMIN_API_TOKEN ||= "admin-token";
-process.env.MINI_APP_URL ||= "https://mini.transferly.test/miniapp";
+process.env.MINI_APP_URL ||= "https://mini.transferly.test";
 
 const {
   getBotAnalyticsStats,

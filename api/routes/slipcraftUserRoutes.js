@@ -9,10 +9,7 @@ const {
   updateCurrentUserProfileController
 } = require('../controllers/slipcraftUserController');
 const { asyncHandler } = require('../middleware/asyncHandler');
-const {
-  requireAuthenticatedUser,
-  requireUserAuthIfConfigured
-} = require('../middleware/authenticateRequest');
+const { requireAuthenticatedUser } = require('../middleware/authenticateRequest');
 
 const router = express.Router();
 
@@ -21,7 +18,7 @@ router.get('/me/top-up-orders', requireAuthenticatedUser, asyncHandler(listCurre
 router.post('/me/top-up-orders', requireAuthenticatedUser, asyncHandler(createCurrentUserTopUpOrderController));
 router.patch('/me/top-up-orders/:id/status', requireAuthenticatedUser, asyncHandler(updateCurrentUserTopUpOrderStatusController));
 router.delete('/me', requireAuthenticatedUser, asyncHandler(deleteCurrentUserAccountController));
-router.get('/:id/points', requireUserAuthIfConfigured, asyncHandler(getUserPointsController));
+router.get('/:id/points', requireAuthenticatedUser, asyncHandler(getUserPointsController));
 
 module.exports = {
   slipcraftUserRoutes: router

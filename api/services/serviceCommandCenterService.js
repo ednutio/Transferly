@@ -3,70 +3,28 @@ const { randomUUID } = require('node:crypto');
 const { AppError } = require('../utils/errors');
 const { AUDIT_ACTOR_TYPE } = require('../utils/constants');
 const { auditLogService } = require('./auditLogService');
+const { pointLedgerService } = require('./pointLedgerService');
+const { catalogueService } = require('./catalogueService');
 const { profileRepository } = require('../repositories/profileRepository');
 const { receiptRepository } = require('../repositories/receiptRepository');
+const { serviceRepository } = require('../repositories/serviceRepository');
 const { walletRepository } = require('../repositories/walletRepository');
-
-const PAYMENT_PROVIDER_SLUGS = new Set(['paypal', 'stripe', 'wise', 'paystack', 'flutterwave', 'crypto']);
-
-const SERVICES = [
-  { slug: 'opay', title: 'Opay', category: 'Verified Wallets', badge: 'Popular', status: 'available', receiptType: 'bank' },
-  { slug: 'kuda', title: 'Kuda', category: 'Verified Wallets', badge: 'Popular', status: 'available', receiptType: 'bank' },
-  { slug: 'palmpay', title: 'Palmpay', category: 'Verified Wallets', badge: 'Soon', status: 'comingSoon', receiptType: 'bank' },
-  { slug: 'paypal', title: 'PayPal', category: 'Payment Providers', badge: 'Live', status: 'available', receiptType: 'email' },
-  { slug: 'stripe', title: 'Stripe Connect', category: 'Payment Providers', badge: 'Adapter', status: 'available', receiptType: 'email' },
-  { slug: 'wise', title: 'Wise', category: 'Payment Providers', badge: 'Live', status: 'available', receiptType: 'email' },
-  { slug: 'paystack', title: 'Paystack', category: 'Payment Providers', badge: 'Adapter', status: 'available', receiptType: 'email' },
-  { slug: 'flutterwave', title: 'Flutterwave', category: 'Payment Providers', badge: 'Adapter', status: 'available', receiptType: 'email' },
-  { slug: 'crypto', title: 'Crypto Commerce', category: 'Payment Providers', badge: 'Adapter', status: 'available', receiptType: 'email' },
-  { slug: 'binance', title: 'Binance', category: 'Verified Notifications', badge: 'Live', status: 'available', receiptType: 'email' },
-  { slug: 'bybit', title: 'Bybit', category: 'Verified Notifications', badge: 'Live', status: 'available', receiptType: 'email' },
-  { slug: 'coinbase', title: 'Coinbase', category: 'Verified Notifications', badge: 'Live', status: 'available', receiptType: 'email' },
-  { slug: 'crypto-com', title: 'Crypto.com', category: 'Verified Notifications', badge: 'Live', status: 'available', receiptType: 'email' },
-  { slug: 'cash-app', title: 'Cash App', category: 'Verified Notifications', badge: 'New', status: 'available', receiptType: 'email' },
-  { slug: 'zelle', title: 'Zelle', category: 'Verified Notifications', badge: 'New', status: 'available', receiptType: 'email' },
-  { slug: 'venmo', title: 'Venmo', category: 'Verified Notifications', badge: 'New', status: 'available', receiptType: 'email' },
-  { slug: 'trust-wallet', title: 'Trust Wallet', category: 'Verified Notifications', badge: 'New', status: 'available', receiptType: 'email' },
-  { slug: 'gcash', title: 'GCash', category: 'Verified Notifications', badge: 'New', status: 'available', receiptType: 'email' },
-  { slug: 'crypto-receipts', title: 'Receipt Vault', category: 'Receipt Vault', badge: 'Live', status: 'available', receiptType: 'email' },
-  { slug: 'ai-reply', title: 'Support AI Reply', category: 'Featured', badge: 'New', status: 'available' },
-  { slug: 'articles', title: 'Ops Playbooks', category: 'Knowledge Library', badge: 'Utility', status: 'available' },
-  { slug: 'faker-data', title: 'Sandbox Test Data', category: 'Sandbox Tools', badge: 'Utility', status: 'available' },
-  { slug: 'support-sites', title: 'Support Desk', category: 'Support Desk', badge: 'Suite', status: 'available' },
-  { slug: 'pass-clone', title: 'Security Center', category: 'Security Center', badge: 'Suite', status: 'available' },
-  { slug: 'wallet-tracker', title: 'Provider Balance Tracker', category: 'Provider Balance Tracker', badge: 'New', status: 'available' },
-  { slug: 'qr-code', title: 'Payment QR', category: 'Payment QR', badge: 'New', status: 'available' },
-  { slug: 'link-shortener', title: 'Payment Link Shortener', category: 'Payment Links', badge: 'New', status: 'available' },
-  { slug: 'investinnova', title: 'Workflow Templates', category: 'Template Marketplace', badge: 'Premium', status: 'available' }
-];
-
-const CATEGORY_COMMAND_CENTERS = {
-  'Verified Wallets': {
-    lanes: ['wallet-record', 'support-context', 'wallet-activity', 'balance-readiness']
-  },
-  'Verified Notifications': {
-    lanes: ['custom-notification', 'deposit-notification', 'template-library', 'receipt-vault']
-  }
-};
+const {
+  AVAILABLE_SERVICE_STATUSES,
+  PAYMENT_PROVIDER_SLUGS
+} = require('../constants/serviceCatalogue');
 
 const SERVICE_COMMAND_CENTER_OVERRIDES = {
+  'transaction-record': ['receipt-vault', 'support-context', 'activity-trail', 'balance-readiness'],
   'crypto-receipts': ['vault-search', 'duplicate-receipt', 'support-handoff', 'activity-trail'],
   'ai-reply': ['draft-reply', 'support-context', 'saved-replies', 'activity-review'],
   articles: ['provider-runbooks', 'support-playbooks', 'activity-lessons', 'security-notes'],
   'faker-data': ['sandbox-payload', 'studio-preview', 'vault-review', 'operator-training'],
   'support-sites': ['support-desk', 'escalation-states', 'receipt-context', 'security-context'],
-  'pass-clone': ['security-center', 'provider-readiness', 'support-safety', 'activity-audit'],
   'wallet-tracker': ['balance-overview', 'provider-ops', 'payout-activity', 'support-handoff'],
   'qr-code': ['qr-studio', 'invoice-handoff', 'vault-reference', 'qr-activity'],
-  'link-shortener': ['payment-links', 'studio-link', 'provider-links', 'link-support'],
   investinnova: ['template-marketplace', 'provider-onboarding', 'support-triage', 'payout-operations']
 };
-
-const SERVICE_BY_SLUG = new Map(SERVICES.map((service) => [service.slug, service]));
-
-function findService(slug) {
-  return SERVICE_BY_SLUG.get(String(slug || '').trim().toLowerCase()) || null;
-}
 
 function normalizeSearchValue(value) {
   return String(value || '').trim().toLowerCase();
@@ -134,7 +92,11 @@ function getCommandCenterLaneIds(service) {
     return [];
   }
 
-  return SERVICE_COMMAND_CENTER_OVERRIDES[service.slug] || CATEGORY_COMMAND_CENTERS[service.category]?.lanes || [];
+  return SERVICE_COMMAND_CENTER_OVERRIDES[service.slug] || [];
+}
+
+function getLaneStatus(service) {
+  return service.status === 'active' ? 'live' : 'sandbox';
 }
 
 function buildMetric(id, label, value, tone = 'muted', description = '') {
@@ -187,7 +149,7 @@ function buildCommandCenter(service, summary) {
     ],
     lanes: laneIds.map((laneId) => ({
       id: laneId,
-      status: service.status === 'available' ? 'live' : 'setup',
+      status: getLaneStatus(service),
       live_metrics: buildLaneMetrics(laneId, summary)
     }))
   };
@@ -241,21 +203,6 @@ function buildReceiptPreview(receipt) {
 
 function buildLanePrimaryAction(service, laneId) {
   const actionByLane = {
-    'wallet-record': {
-      label: `Open ${service.title} wallet builder`,
-      kind: 'generate',
-      route: `/dashboard/generate?type=bank&service=${encodeURIComponent(service.slug)}`
-    },
-    'custom-notification': {
-      label: `Open ${service.title} notification builder`,
-      kind: 'generate',
-      route: `/dashboard/generate?type=email&service=${encodeURIComponent(service.slug)}&mailType=custom`
-    },
-    'deposit-notification': {
-      label: `Open ${service.title} deposit flow`,
-      kind: 'generate',
-      route: `/dashboard/generate?type=email&service=${encodeURIComponent(service.slug)}&mailType=deposit`
-    },
     'support-context': { label: 'Open support context', kind: 'support', route: '/miniapp/support' },
     'support-handoff': { label: 'Open support handoff', kind: 'support', route: '/miniapp/support' },
     'support-desk': { label: 'Open support desk', kind: 'support', route: '/miniapp/support' },
@@ -296,16 +243,15 @@ function buildReadinessCheck(id, label, ready, description) {
   };
 }
 
-function buildLaneReadiness({ service, laneId, profile, wallet, receiptSummary }) {
-  const points = Number(profile?.points || 0);
+function buildLaneReadiness({ service, laneId, points, wallet, receiptSummary }) {
   const checks = [
     buildReadinessCheck(
       'service-availability',
       'Service availability',
-      service.status === 'available',
-      service.status === 'available'
+      AVAILABLE_SERVICE_STATUSES.includes(service.status),
+      AVAILABLE_SERVICE_STATUSES.includes(service.status)
         ? `${service.title} is available in this workspace.`
-        : `${service.title} is visible but not enabled for live actions yet.`
+        : `${service.title} is not enabled for actions.`
     )
   ];
 
@@ -349,37 +295,17 @@ function buildLaneReadiness({ service, laneId, profile, wallet, receiptSummary }
   return checks;
 }
 
-function buildLanePrefill(service, laneId) {
-  if (laneId === 'wallet-record' && service.receiptType === 'bank') {
-    return {
-      receipt_type: 'bank',
-      service_slug: service.slug,
-      service_title: service.title,
-      suggested_fields: ['amount', 'sender_name', 'receiver_name', 'reference', 'status'],
-      launch_path: `/dashboard/generate?type=bank&service=${encodeURIComponent(service.slug)}`
-    };
-  }
-
-  if ((laneId === 'custom-notification' || laneId === 'deposit-notification') && service.receiptType === 'email') {
-    return {
-      receipt_type: 'email',
-      service_slug: service.slug,
-      service_title: service.title,
-      suggested_fields: ['amount', 'sender_name', 'recipient_email', 'reference', 'memo'],
-      launch_path: `/dashboard/generate?type=email&service=${encodeURIComponent(service.slug)}&mailType=${laneId === 'deposit-notification' ? 'deposit' : 'custom'}`
-    };
-  }
-
+function buildLanePrefill() {
   return null;
 }
 
-function buildSupportContext({ service, laneId, profile, wallet, receiptSummary }) {
+function buildSupportContext({ service, laneId, profile, points, wallet, receiptSummary }) {
   return {
     service_title: service.title,
     lane_title: humanizeLaneId(laneId),
     user_id: profile?.userId || profile?.id || null,
     telegram_username: profile?.telegramUsername || profile?.telegram_username || null,
-    points_available: Number(profile?.points || 0),
+    points_available: points,
     wallet: wallet
       ? {
           currency_code: wallet.currencyCode,
@@ -429,14 +355,16 @@ function countAttentionChecks(readiness = []) {
   return readiness.filter((check) => check.status !== 'ready').length;
 }
 
-async function loadServiceContext({ userId, slug }) {
-  const service = findService(slug);
-  if (!service) {
+async function loadServiceContext({ auth, slug }) {
+  const service = await serviceRepository.findAvailableBySlug(slug);
+  if (!service || !catalogueService.isServiceAvailableToActor(service, auth)) {
     throw new AppError(404, 'SERVICE_NOT_FOUND', 'Service not found.');
   }
+  const userId = auth.userId;
 
-  const [profile, wallet, receipts] = await Promise.all([
+  const [profile, points, wallet, receipts] = await Promise.all([
     profileRepository.findByUserId(userId),
+    pointLedgerService.getBalance(userId),
     walletRepository.findByUserId(userId),
     receiptRepository.findByUserId(userId)
   ]);
@@ -445,10 +373,11 @@ async function loadServiceContext({ userId, slug }) {
   return {
     service,
     profile,
+    points,
     wallet,
     receiptSummary,
     summary: {
-      points: Number(profile?.points || 0),
+      points,
       wallet,
       serviceReceiptCount: receiptSummary.serviceReceipts.length,
       compatibleReceiptCount: receiptSummary.compatibleReceipts.length,
@@ -457,8 +386,8 @@ async function loadServiceContext({ userId, slug }) {
   };
 }
 
-async function getServiceCommandCenterSummary({ userId, slug }) {
-  const { service, profile, wallet, receiptSummary, summary } = await loadServiceContext({ userId, slug });
+async function getServiceCommandCenterSummary({ auth, slug }) {
+  const { service, points, wallet, receiptSummary, summary } = await loadServiceContext({ auth, slug });
 
   return {
     service: buildServicePayload(service),
@@ -478,14 +407,14 @@ async function getServiceCommandCenterSummary({ userId, slug }) {
         }
       : null,
     points: {
-      available: Number(profile?.points || 0)
+      available: points
     }
   };
 }
 
-async function getServiceLaneDetail({ userId, slug, laneId }) {
-  const context = await loadServiceContext({ userId, slug });
-  const { service, profile, wallet, receiptSummary, summary } = context;
+async function getServiceLaneDetail({ auth, slug, laneId }) {
+  const context = await loadServiceContext({ auth, slug });
+  const { service, profile, points, wallet, receiptSummary, summary } = context;
   const laneIds = getCommandCenterLaneIds(service);
   const normalizedLaneId = String(laneId || '').trim().toLowerCase();
 
@@ -498,14 +427,14 @@ async function getServiceLaneDetail({ userId, slug, laneId }) {
     lane: {
       id: normalizedLaneId,
       title: humanizeLaneId(normalizedLaneId),
-      status: service.status === 'available' ? 'live' : 'setup',
+      status: getLaneStatus(service),
       live_metrics: buildLaneMetrics(normalizedLaneId, summary)
     },
     action: buildLanePrimaryAction(service, normalizedLaneId),
     readiness: buildLaneReadiness({
       service,
       laneId: normalizedLaneId,
-      profile,
+      points,
       wallet,
       receiptSummary
     }),
@@ -514,6 +443,7 @@ async function getServiceLaneDetail({ userId, slug, laneId }) {
       service,
       laneId: normalizedLaneId,
       profile,
+      points,
       wallet,
       receiptSummary
     }),
@@ -526,8 +456,8 @@ async function getServiceLaneDetail({ userId, slug, laneId }) {
   };
 }
 
-async function createServiceLaneActionIntent({ userId, slug, laneId, intent, source, metadata }) {
-  const laneDetail = await getServiceLaneDetail({ userId, slug, laneId });
+async function createServiceLaneActionIntent({ auth, slug, laneId, intent, source, metadata }) {
+  const laneDetail = await getServiceLaneDetail({ auth, slug, laneId });
   const actionIntentId = randomUUID();
   const normalizedIntent = normalizeActionValue(intent, laneDetail.action?.kind || 'launch');
   const normalizedSource = normalizeActionValue(source, 'api');
@@ -537,7 +467,7 @@ async function createServiceLaneActionIntent({ userId, slug, laneId, intent, sou
 
   await auditLogService.log({
     actorType: AUDIT_ACTOR_TYPE.USER,
-    actorId: userId,
+    actorId: auth.userId,
     action: 'service_lane.action_intent_recorded',
     entityType: 'service_lane',
     entityId,
@@ -582,6 +512,5 @@ module.exports = {
     getServiceCommandCenterSummary,
     getServiceLaneDetail,
     createServiceLaneActionIntent
-  },
-  findService
+  }
 };

@@ -7,6 +7,18 @@ async function telegramMiniAppLoginController(request, response) {
   response.json(result);
 }
 
+async function refreshSessionController(request, response) {
+  const result = await authService.refreshSession(request.auth);
+  response.json(result);
+}
+
+async function logoutController(request, response) {
+  const result = await authService.logoutSession(request.auth);
+  response.json(result);
+}
+
 module.exports = {
+  logoutController,
+  refreshSessionController,
   telegramMiniAppLoginController
 };

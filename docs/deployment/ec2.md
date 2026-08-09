@@ -37,13 +37,14 @@ APP_BASE_URL=https://api.your-domain.example
 FRONTEND_URL=https://your-domain.example
 JWT_SECRET=replace-with-a-long-random-secret
 ADMIN_API_TOKEN=replace-with-a-long-random-admin-token
-PAYPAL_ENVIRONMENT=live
+PAYPAL_ENVIRONMENT=production
 PAYPAL_CLIENT_ID=your-live-client-id
 PAYPAL_CLIENT_SECRET=your-live-client-secret
 PAYPAL_WEBHOOK_ID=your-live-webhook-id
 TELEGRAM_BOT_TOKEN=your-telegram-bot-token
 TELEGRAM_WEBHOOK_SECRET=replace-with-a-long-random-webhook-secret
-TELEGRAM_MINI_APP_URL=https://your-domain.example/miniapp
+TELEGRAM_MINI_APP_URL=https://transferly-nine.vercel.app
+CORS_ALLOWED_ORIGINS=https://transferly-nine.vercel.app
 ```
 
 Edit `bot/.env` and set at least:
@@ -53,7 +54,7 @@ ADMIN_TELEGRAM_ID=123456789
 ADMIN_TELEGRAM_USERNAME=your_admin_username
 BOT_TOKEN=your-telegram-bot-token
 API_URL=https://api.your-domain.example
-MINI_APP_URL=https://your-domain.example/miniapp
+MINI_APP_URL=https://transferly-nine.vercel.app
 ADMIN_API_TOKEN=replace-with-the-same-admin-token-from-api-env
 ```
 
@@ -92,7 +93,9 @@ npm ci --prefix miniapp
 VITE_API_BASE_URL=https://api.your-domain.example npm run build --prefix miniapp
 ```
 
-Point `TELEGRAM_MINI_APP_URL` in `api/.env` and `MINI_APP_URL` in `bot/.env` to the same public HTTPS Mini App URL. Keep the bot menu button, Telegram Web App settings, and reverse proxy route aligned so Telegram users always enter the miniapp through the deployed static build.
+When deploying on Vercel, set the same `VITE_API_BASE_URL` value in the Vercel project environment before building. Vite bakes this value into the static bundle, so changing it requires a redeploy. Also keep the API `CORS_ALLOWED_ORIGINS` allowlist aligned with the exact Mini App origin, for example `https://transferly-nine.vercel.app`. For preview deployments, add the exact preview origin or a deliberately scoped wildcard such as `https://*.vercel.app` only if preview access is intended.
+
+Point `TELEGRAM_MINI_APP_URL` in `api/.env` and `MINI_APP_URL` in `bot/.env` to the same public HTTPS Mini App URL: `https://transferly-nine.vercel.app`. Keep the bot menu button, Telegram Web App settings, and reverse proxy route aligned so Telegram users always enter the deployed static build.
 
 ## PM2 Startup
 
@@ -136,6 +139,12 @@ If the API sits behind a reverse proxy, also check the public URL:
 
 ```bash
 curl https://api.your-domain.example/health
+```
+
+The Mini App can also verify the API through the browser-safe alias:
+
+```bash
+curl https://api.your-domain.example/api/health
 ```
 
 ## Webhooks

@@ -6,17 +6,27 @@ process.env.ADMIN_TELEGRAM_USERNAME ||= "admin";
 process.env.API_URL ||= "http://localhost:3000";
 process.env.BOT_TOKEN ||= "123456:test-token";
 process.env.ADMIN_API_TOKEN ||= "admin-token";
-process.env.MINI_APP_URL ||= "https://mini.transferly.test/miniapp";
+process.env.MINI_APP_URL ||= "https://mini.transferly.test";
 
 const {
   SCREEN_TYPES,
+  BOT_UX_BOUNDARY,
+  CONTROL_ACTIONS,
+  CONTROL_LABELS,
+  PRIMARY_MINI_APP_LABEL,
   TELEGRAM_COMMANDS,
+  MINI_APP_SECTIONS,
+  buildMiniAppButton,
   buildMiniAppUrl,
+  isMiniAppDelegatedAction,
+  runtimeStatusPayload,
   buildScreenKeyboard,
   buildStartKeyboard,
   buildMainMenuKeyboard,
   buildCommandHubKeyboard,
+  buildSupportKeyboard,
   buildCommandSectionKeyboard,
+  formatCommandSectionBody,
   buildProvidersKeyboard,
   buildInvoiceCenterKeyboard,
   buildPayoutCenterKeyboard,
@@ -43,6 +53,7 @@ const {
   buildPayoutDetailKeyboard,
   buildPayoutResultKeyboard,
   buildCallbackRecoveryKeyboard,
+  classifyBotError,
   invoiceReleaseGuard,
   payoutActionGuard,
   rememberScreen,
@@ -51,10 +62,13 @@ const {
   resetNavigation,
 } = require("../bot");
 const { handlePublicCallback } = require("../callbacks/public");
-const { handleServiceCallback } = require("../callbacks/services");
-const { handlePaymentCallback } = require("../callbacks/payments");
-const { handleUserCallback } = require("../callbacks/users");
-const { searchServices, getServiceLane } = require("../utils/serviceCatalog");
+const {
+  SERVICE_CATALOG,
+  searchServices,
+  canGenerateService,
+  getServiceCommandCenter,
+  getServiceLane,
+} = require("../utils/serviceCatalog");
 const { ROLES, STATUS, CAPABILITIES, hasCapability, getActionCapability, getCommandCapability } = require("../utils/capabilities");
 const { initialSessionState } = require("../utils/sessionState");
 
@@ -82,223 +96,335 @@ function callbackActions(keyboard) {
 test("visible Telegram command menu stays intentionally small", () => {
   assert.deepEqual(
     TELEGRAM_COMMANDS.map((command) => command.command),
-    ["start", "menu", "miniapp", "providers", "services", "account", "status", "help", "whoami", "cancel"],
+    BOT_UX_BOUNDARY.visibleCommands,
   );
+  assert.deepEqual(BOT_UX_BOUNDARY.miniAppOwnedAreas, [
+    "dashboard",
+    "services",
+    "payments",
+    "wallet",
+    "settings",
+    "advanced workflows",
+  ]);
 });
 
-test("start launcher only exposes visible command entry points", () => {
+test("start launcher exposes one primary Mini App entry point", () => {
   const startLabels = labels(buildStartKeyboard(ctx(), { role: ROLES.OWNER, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true, isOwner: true }));
   assert.deepEqual(startLabels, [
-    "📋 Menu",
-    "💳 Providers",
-    "🧰 Services",
-    "📚 Help",
-    "🪪 Whoami",
-    "✖️ Cancel Prompt",
-    "🚀 Open Dashboard",
-    "🧾 Open Studio",
-    "💰 Open Wallet",
+    PRIMARY_MINI_APP_LABEL,
+    CONTROL_LABELS.account,
+    CONTROL_LABELS.notifications,
+    CONTROL_LABELS.settings,
+    CONTROL_LABELS.help,
   ]);
-  assert.equal(startLabels.includes("🏦 Wallet Records"), false);
+  assert.equal(startLabels.filter((label) => label.includes("Open")).length, 1);
+  assert.equal(startLabels.includes("💳 Providers"), false);
+  assert.equal(startLabels.includes("🧰 Services"), false);
   assert.equal(startLabels.includes("📄 Invoices"), false);
   assert.equal(startLabels.includes("👥 Users"), false);
 });
 
-test("mini app launch URLs target section routes and start params", () => {
-  assert.equal(buildMiniAppUrl("home"), "https://mini.transferly.test/miniapp?startapp=home");
-  assert.equal(buildMiniAppUrl("dashboard"), "https://mini.transferly.test/miniapp?startapp=dashboard");
-  assert.equal(buildMiniAppUrl("invoices"), "https://mini.transferly.test/miniapp/invoices?startapp=invoices");
-  assert.equal(buildMiniAppUrl("generate"), "https://mini.transferly.test/miniapp/studio?startapp=generate");
-  assert.equal(buildMiniAppUrl("history"), "https://mini.transferly.test/miniapp/vault?startapp=history");
-  assert.equal(buildMiniAppUrl("wallet"), "https://mini.transferly.test/miniapp/wallet?startapp=wallet");
-  assert.equal(
-    buildMiniAppUrl("services/paypal/invoices"),
-    "https://mini.transferly.test/miniapp/services/paypal/invoices?startapp=services_paypal_invoices",
-  );
+test("mini app launch URLs use the exact configured launcher URL", () => {
+  assert.equal(buildMiniAppUrl("home"), "https://mini.transferly.test");
+  assert.equal(buildMiniAppUrl("dashboard"), "https://mini.transferly.test");
+  assert.equal(buildMiniAppUrl("invoices"), "https://mini.transferly.test");
+  assert.equal(buildMiniAppUrl("generate"), "https://mini.transferly.test");
+  assert.equal(buildMiniAppUrl("history"), "https://mini.transferly.test");
+  assert.equal(buildMiniAppUrl("wallet"), "https://mini.transferly.test");
+  assert.equal(buildMiniAppUrl("services/paypal/invoices"), "https://mini.transferly.test");
+  assert.equal(buildMiniAppUrl("../admin"), "https://mini.transferly.test");
+});
+
+test("known Mini App route contract remains delegated to the same launcher", () => {
+  for (const section of Object.keys(MINI_APP_SECTIONS)) {
+    const url = buildMiniAppUrl(section);
+    assert.equal(url, "https://mini.transferly.test");
+  }
+});
+
+test("runtime status does not expose configured tokens", () => {
+  const payload = runtimeStatusPayload();
+  const serialized = JSON.stringify(payload);
+  assert.equal(serialized.includes(process.env.BOT_TOKEN), false);
+  assert.equal(serialized.includes(process.env.ADMIN_API_TOKEN), false);
+  assert.equal(payload.miniApp.primarySection, "dashboard");
+  assert.equal(payload.updates.allowedUpdates.includes("message"), true);
+});
+
+test("mini app buttons use Telegram Web App launch by default", () => {
+  assert.deepEqual(buildMiniAppButton(PRIMARY_MINI_APP_LABEL, "dashboard"), {
+    text: PRIMARY_MINI_APP_LABEL,
+    web_app: {
+      url: "https://mini.transferly.test",
+    },
+  });
+  assert.deepEqual(buildMiniAppButton(PRIMARY_MINI_APP_LABEL, "dashboard", { forceUrl: true }), {
+    text: PRIMARY_MINI_APP_LABEL,
+    url: "https://mini.transferly.test",
+  });
+});
+
+test("primary control menu exposes focused account notification settings callbacks", () => {
+  const actions = callbackActions(buildStartKeyboard(ctx(), { role: ROLES.USER, status: STATUS.ACTIVE, isAuthorized: true }));
+
+  assert.deepEqual(actions, [
+    CONTROL_ACTIONS.ACCOUNT,
+    CONTROL_ACTIONS.NOTIFICATIONS,
+    CONTROL_ACTIONS.SETTINGS,
+    CONTROL_ACTIONS.HELP,
+  ]);
 });
 
 test("main menu is role-aware", () => {
   const guestLabels = labels(buildMainMenuKeyboard(ctx(), { role: ROLES.GUEST, isAuthorized: false }));
-  assert.deepEqual(guestLabels.slice(0, 2), ["🪪 Whoami", "📚 Help"]);
+  assert.deepEqual(guestLabels.slice(0, 3), ["🚀 Open Transferly", CONTROL_LABELS.account, CONTROL_LABELS.notifications]);
   assert.equal(guestLabels.includes("🏦 Wallet Records"), false);
 
   const userLabels = labels(buildMainMenuKeyboard(ctx(), { role: ROLES.USER, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: false }));
-  assert.ok(userLabels.includes("💳 Providers"));
-  assert.ok(userLabels.includes("🧰 Services"));
+  assert.ok(userLabels.includes("🚀 Open Transferly"));
+  assert.ok(userLabels.includes(CONTROL_LABELS.account));
+  assert.ok(userLabels.includes(CONTROL_LABELS.notifications));
+  assert.ok(userLabels.includes(CONTROL_LABELS.settings));
+  assert.ok(userLabels.includes(CONTROL_LABELS.help));
+  assert.equal(userLabels.includes("💳 Providers"), false);
+  assert.equal(userLabels.includes("🧰 Services"), false);
   assert.equal(userLabels.includes("📊 Activity"), false);
-  assert.ok(userLabels.includes("🏦 Wallet Records"));
-  assert.ok(userLabels.includes("🧾 Receipts"));
+  assert.equal(userLabels.includes("🏦 Wallet Records"), false);
+  assert.equal(userLabels.includes("🧾 Receipts"), false);
   assert.equal(userLabels.includes("📄 Invoices"), false);
   assert.equal(userLabels.includes("💸 Payouts"), false);
   assert.equal(userLabels.includes("👥 Users"), false);
 
   const adminLabels = labels(buildMainMenuKeyboard(ctx(), { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true }));
-  assert.ok(adminLabels.includes("📄 Invoices"));
-  assert.ok(adminLabels.includes("💸 Payouts"));
-  assert.ok(adminLabels.includes("📊 Activity"));
-  assert.ok(adminLabels.includes("🛡️ Risk"));
-  assert.ok(adminLabels.includes("🔐 Security"));
-  assert.ok(adminLabels.includes("🤖 Bot Ops"));
+  assert.ok(adminLabels.includes("🚀 Open Transferly"));
+  assert.ok(adminLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(adminLabels.includes("📄 Invoices"), false);
+  assert.equal(adminLabels.includes("💸 Payouts"), false);
+  assert.equal(adminLabels.includes("📊 Activity"), false);
+  assert.equal(adminLabels.includes("🛡️ Risk"), false);
+  assert.equal(adminLabels.includes("🔐 Security"), false);
+  assert.equal(adminLabels.includes("🤖 Bot Ops"), false);
   assert.equal(adminLabels.includes("👥 Users"), false);
 
   const ownerLabels = labels(buildMainMenuKeyboard(ctx(), { role: ROLES.OWNER, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true, isOwner: true }));
-  assert.ok(ownerLabels.includes("📄 Invoices"));
-  assert.ok(ownerLabels.includes("💸 Payouts"));
-  assert.ok(ownerLabels.includes("👥 Users"));
+  assert.ok(ownerLabels.includes("🚀 Open Transferly"));
+  assert.ok(ownerLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(ownerLabels.includes("👥 Users"), false);
 });
 
-test("command hub exposes role-aware submenus and provider continuity", () => {
+test("command hub stays launcher-first and minimal", () => {
   const guestLabels = labels(buildCommandHubKeyboard(ctx(), { role: ROLES.GUEST, isAuthorized: false }));
-  assert.deepEqual(guestLabels.slice(0, 2), ["🪪 Whoami", "📚 Help"]);
+  assert.deepEqual(guestLabels.slice(0, 3), ["🚀 Open Transferly", CONTROL_LABELS.account, CONTROL_LABELS.notifications]);
 
   const userCtx = ctx();
   userCtx.session.lastProvider = "stripe";
   const userLabels = labels(buildCommandHubKeyboard(userCtx, { role: ROLES.USER, status: STATUS.ACTIVE, isAuthorized: true }));
-  assert.ok(userLabels.includes("↩️ Continue Stripe"));
-  assert.ok(userLabels.includes("🧾 Collect"));
-  assert.ok(userLabels.includes("💸 Send"));
-  assert.ok(userLabels.includes("🏦 Account"));
-  assert.ok(userLabels.includes("🛟 Support"));
+  assert.ok(userLabels.includes("🚀 Open Transferly"));
+  assert.ok(userLabels.includes(CONTROL_LABELS.account));
+  assert.ok(userLabels.includes(CONTROL_LABELS.notifications));
+  assert.ok(userLabels.includes(CONTROL_LABELS.settings));
+  assert.ok(userLabels.includes(CONTROL_LABELS.help));
+  assert.equal(userLabels.includes("↩️ Continue Stripe"), false);
+  assert.equal(userLabels.includes("🧾 Collect"), false);
+  assert.equal(userLabels.includes("💸 Send"), false);
+  assert.equal(userLabels.includes("🏦 Account"), false);
   assert.equal(userLabels.includes("🧩 Operations"), false);
 
   const adminLabels = labels(buildCommandHubKeyboard(ctx(), { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true }));
-  assert.ok(adminLabels.includes("🧩 Operations"));
-  assert.ok(adminLabels.includes("📊 Analytics"));
-  assert.ok(adminLabels.includes("🔐 Security"));
+  assert.ok(adminLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(adminLabels.includes("🧩 Operations"), false);
+  assert.equal(adminLabels.includes("📊 Activity"), false);
+  assert.equal(adminLabels.includes("📈 Analytics"), false);
+  assert.equal(adminLabels.includes("🔐 Security"), false);
 });
 
-test("command section keyboards route to provider-first and account submenus", () => {
+test("legacy command section callbacks return minimal navigation", () => {
   const admin = { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true };
-  assert.ok(callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_COLLECT", admin)).includes("PP:INV"));
-  assert.ok(callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_SEND", admin)).includes("PP:PO"));
-  assert.ok(callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_ACCOUNT", admin)).includes("PROFILE"));
-  assert.ok(callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_SUPPORT", admin)).includes("HELP"));
-  assert.ok(callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_ADMIN", admin)).includes("PAYMENT_AUDIT"));
+  const collectKeyboard = buildCommandSectionKeyboard(ctx(), "MENU_COLLECT", admin);
+  const sendKeyboard = buildCommandSectionKeyboard(ctx(), "MENU_SEND", admin);
+  const accountKeyboard = buildCommandSectionKeyboard(ctx(), "MENU_ACCOUNT", admin);
+  const supportKeyboard = buildCommandSectionKeyboard(ctx(), "MENU_SUPPORT", admin);
+
+  assert.equal(callbackActions(collectKeyboard).includes("PP:INV"), false);
+  assert.equal(labels(collectKeyboard).includes("📄 Open Collection Center"), false);
+  assert.equal(callbackActions(sendKeyboard).includes("PP:PO"), false);
+  assert.equal(labels(sendKeyboard).includes("💸 Open Sending Center"), false);
+  assert.equal(callbackActions(accountKeyboard).includes("PROFILE"), false);
+  assert.equal(labels(accountKeyboard).includes("👤 Open Profile"), false);
+  assert.ok(labels(accountKeyboard).includes("🚀 Open Transferly"));
+  assert.equal(callbackActions(supportKeyboard).includes("HELP"), false);
+  assert.equal(callbackActions(supportKeyboard).includes("STATUS"), false);
+  assert.ok(callbackActions(supportKeyboard).includes("SUPPORT_ACCOUNT"));
+  assert.ok(callbackActions(supportKeyboard).includes("SUPPORT_PAYMENT"));
+  assert.ok(callbackActions(supportKeyboard).includes("SUPPORT_TECHNICAL"));
+  assert.ok(callbackActions(supportKeyboard).includes("SUPPORT_CONTACT"));
+  assert.equal(callbackActions(supportKeyboard).includes("ACTIVITY"), false);
+  assert.equal(labels(supportKeyboard).includes("🛟 Open Support"), false);
+  assert.equal(callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_ADMIN", admin)).includes("PAYMENT_AUDIT"), false);
+});
+
+test("command section bodies describe guided bot and mini app workflows", () => {
+  const collectBody = formatCommandSectionBody("MENU_COLLECT");
+  assert.match(collectBody, /Collections/);
+  assert.match(collectBody, /Mini App mirror/);
+  assert.match(collectBody, /Mini App owns invoices/);
+  assert.match(collectBody, /chat navigation minimal/);
+
+  const sendBody = formatCommandSectionBody("MENU_SEND");
+  assert.match(sendBody, /Sending/);
+  assert.match(sendBody, /Mini App owns payouts/);
+  assert.match(sendBody, /crowded chat menus/);
+
+  const accountBody = formatCommandSectionBody("MENU_ACCOUNT");
+  assert.match(accountBody, /Mini App owns profile/);
+  assert.match(accountBody, /Simple identity checks/);
+
+  const adminBody = formatCommandSectionBody("MENU_ADMIN");
+  assert.match(adminBody, /Mini App owns dashboard/);
+  assert.match(adminBody, /Fast operator orientation/);
+
+  const supportBody = formatCommandSectionBody("MENU_SUPPORT");
+  assert.match(supportBody, /Help and Support/);
+  assert.match(supportBody, /support, profile, dashboard/);
 });
 
 test("screen router prevents detail screens from rendering the main grid", () => {
   const detailLabels = labels(buildScreenKeyboard(ctx(), SCREEN_TYPES.DETAIL));
-  assert.deepEqual(detailLabels, ["⬅️ Back", "🏠 Main Menu"]);
+  assert.deepEqual(detailLabels, ["⬅️ Back", "Start"]);
 
   const mainLabels = labels(buildScreenKeyboard(ctx(), SCREEN_TYPES.MAIN, { access: { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true } }));
-  assert.ok(mainLabels.includes("📄 Invoices"));
-  assert.ok(mainLabels.includes("💸 Payouts"));
+  assert.ok(mainLabels.includes("🚀 Open Transferly"));
+  assert.ok(mainLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(mainLabels.includes("📄 Invoices"), false);
+  assert.equal(mainLabels.includes("💸 Payouts"), false);
 });
 
-test("service catalog exposes search from services screen", () => {
+test("service catalog keyboard hands off to the Mini App", () => {
   const serviceLabels = labels(buildServiceGroupsKeyboard(ctx()));
-  assert.ok(serviceLabels.includes("🔎 Search Service"));
+  assert.ok(serviceLabels.includes("🚀 Open Transferly"));
+  assert.ok(serviceLabels.includes(CONTROL_LABELS.account));
+  assert.ok(serviceLabels.includes(CONTROL_LABELS.notifications));
+  assert.ok(serviceLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(serviceLabels.includes("🔎 Search Service"), false);
 
   const matches = searchServices("paypal");
   assert.equal(matches[0].slug, "paypal");
 
   const resultLabels = labels(buildServiceSearchResultsKeyboard(ctx(), matches.slice(0, 1)));
-  assert.ok(resultLabels.includes("PayPal"));
-  assert.ok(resultLabels.includes("🔎 Search Again"));
+  assert.ok(resultLabels.includes("🚀 Open Transferly"));
+  assert.equal(resultLabels.includes("PayPal"), false);
+  assert.equal(resultLabels.includes("🔎 Search Again"), false);
 });
 
-test("service command centers expose Telegram lanes and mini app actions", () => {
-  const service = searchServices("opay")[0];
-  const lane = getServiceLane(service, "wallet-record");
-  assert.equal(lane.label, "Wallet Record");
+test("service command centers stay delegated to the Mini App", () => {
+  const service = searchServices("faker-data")[0];
+  const lane = getServiceLane(service, "sandbox-payload");
+  assert.equal(lane.label, "Sandbox Payload");
 
   const detailKeyboard = buildServiceDetailKeyboard(ctx(), service);
   const detailLabels = labels(detailKeyboard);
-  assert.ok(detailLabels.includes("✅ Wallet Record"));
-  assert.ok(detailLabels.includes("✅ Support Context"));
-  assert.ok(detailLabels.includes("🚀 Open Service Workspace"));
-  assert.ok(callbackActions(detailKeyboard).includes("SERVICE_LANE:opay:wallet-record"));
+  assert.ok(detailLabels.includes("🚀 Open Transferly"));
+  assert.ok(detailLabels.includes(CONTROL_LABELS.help));
+  assert.equal(detailLabels.includes("✅ Sandbox Payload"), false);
+  assert.equal(callbackActions(detailKeyboard).includes("SERVICE_LANE:faker-data:sandbox-payload"), false);
 
   const laneKeyboard = buildServiceLaneKeyboard(ctx(), service, lane);
-  assert.ok(labels(laneKeyboard).includes("🚀 Start Lane"));
-  assert.ok(labels(laneKeyboard).includes("✍️ Custom Details"));
-  assert.ok(labels(laneKeyboard).includes("🚀 Open Wallet Record"));
-  assert.ok(callbackActions(laneKeyboard).includes("SERVICE_ACTION:opay:wallet-record"));
-  assert.ok(callbackActions(laneKeyboard).includes("SERVICE:opay"));
+  assert.ok(labels(laneKeyboard).includes("🚀 Open Transferly"));
+  assert.equal(labels(laneKeyboard).includes("🚀 Start Lane"), false);
+  assert.equal(labels(laneKeyboard).includes("✍️ Custom Details"), false);
+  assert.equal(callbackActions(laneKeyboard).includes("SERVICE_ACTION:faker-data:sandbox-payload"), false);
 });
 
-test("PayPal workspace exposes invoice and payout search", () => {
+test("service catalog permits only the explicitly labelled sandbox legacy generator", () => {
+  const generatable = SERVICE_CATALOG.filter(canGenerateService).map((service) => service.slug);
+  assert.deepEqual(generatable, ["faker-data"]);
+
+  const sandbox = searchServices("faker-data")[0];
+  assert.equal(sandbox.status, "sandbox");
+  assert.equal(sandbox.executionMode, "sandbox");
+
+  for (const slug of ["opay", "binance", "paypal", "crypto-receipts", "transaction-record"]) {
+    assert.equal(canGenerateService(searchServices(slug)[0]), false, `${slug} must not use legacy generation`);
+  }
+
+  assert.equal(getServiceCommandCenter(searchServices("opay")[0]), null);
+  assert.equal(getServiceCommandCenter(searchServices("pass-clone")[0]), null);
+});
+
+test("PayPal workspace stays a clean Mini App handoff", () => {
   const userLabels = labels(buildPayPalWorkspaceKeyboard(ctx(), { role: ROLES.USER, status: STATUS.ACTIVE, isAuthorized: true }));
-  assert.ok(userLabels.includes("✉️ Notification"));
+  assert.ok(userLabels.includes("🚀 Open Transferly"));
+  assert.ok(userLabels.includes(CONTROL_LABELS.help));
   assert.equal(userLabels.includes("🔎 Search Invoice"), false);
   assert.equal(userLabels.includes("🔎 Search Payout"), false);
+  assert.equal(userLabels.includes("✉️ Notification"), false);
 
   const paypalLabels = labels(buildPayPalWorkspaceKeyboard(ctx(), { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true }));
-  assert.ok(paypalLabels.includes("🔎 Search Invoice"));
-  assert.ok(paypalLabels.includes("🔎 Search Payout"));
+  assert.ok(paypalLabels.includes("🚀 Open Transferly"));
+  assert.ok(paypalLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(paypalLabels.includes("🔎 Search Invoice"), false);
+  assert.equal(paypalLabels.includes("🔎 Search Payout"), false);
 });
 
-test("provider cockpit exposes provider lanes and admin operations", () => {
+test("provider cockpit stays a clean Mini App handoff", () => {
   const userLabels = labels(buildProvidersKeyboard(ctx(), { role: ROLES.USER, status: STATUS.ACTIVE, isAuthorized: true }));
-  assert.ok(userLabels.includes("PayPal"));
-  assert.ok(userLabels.includes("Stripe"));
-  assert.ok(userLabels.includes("🧰 Service Catalog"));
+  assert.ok(userLabels.includes("🚀 Open Transferly"));
+  assert.ok(userLabels.includes(CONTROL_LABELS.help));
+  assert.equal(userLabels.includes("PayPal"), false);
+  assert.equal(userLabels.includes("Stripe"), false);
+  assert.equal(userLabels.includes("🧰 Service Catalog"), false);
   assert.equal(userLabels.includes("📄 Invoices"), false);
 
   const adminLabels = labels(buildProvidersKeyboard(ctx(), { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true }));
-  assert.ok(adminLabels.includes("📄 Invoices"));
-  assert.ok(adminLabels.includes("💸 Payouts"));
-  assert.ok(adminLabels.includes("📊 Activity"));
-  assert.ok(adminLabels.includes("🔐 Security"));
+  assert.ok(adminLabels.includes("🚀 Open Transferly"));
+  assert.ok(adminLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(adminLabels.includes("📄 Invoices"), false);
+  assert.equal(adminLabels.includes("💸 Payouts"), false);
+  assert.equal(adminLabels.includes("📊 Activity"), false);
+  assert.equal(adminLabels.includes("🔐 Security"), false);
 
   const stripe = searchServices("stripe")[0];
   const stripeWorkspaceLabels = labels(buildProviderWorkspaceKeyboard(ctx(), stripe, { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true }));
-  assert.ok(stripeWorkspaceLabels.includes("📄 Open Invoices"));
-  assert.ok(stripeWorkspaceLabels.includes("💸 Open Payouts"));
-  assert.ok(stripeWorkspaceLabels.includes("💰 Provider Balance"));
-  assert.ok(stripeWorkspaceLabels.includes("🛰 Webhooks"));
-  assert.ok(stripeWorkspaceLabels.includes("⚠️ Issues"));
+  assert.ok(stripeWorkspaceLabels.includes("🚀 Open Transferly"));
+  assert.equal(stripeWorkspaceLabels.includes("📄 Open Invoices"), false);
+  assert.equal(stripeWorkspaceLabels.includes("💸 Open Payouts"), false);
+  assert.equal(stripeWorkspaceLabels.includes("💰 Provider Balance"), false);
+  assert.equal(stripeWorkspaceLabels.includes("🛰 Webhooks"), false);
+  assert.equal(stripeWorkspaceLabels.includes("⚠️ Issues"), false);
 });
 
-test("invoice and payout command centers mirror provider workspace actions", () => {
+test("invoice and payout command centers hand off to the Mini App", () => {
   const admin = { role: ROLES.ADMIN, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true };
   const invoiceKeyboard = buildInvoiceCenterKeyboard(ctx(), admin);
   const invoiceLabels = labels(invoiceKeyboard);
-  assert.ok(invoiceLabels.includes("✅ PayPal Invoices"));
-  assert.ok(invoiceLabels.includes("✅ Stripe Payments"));
-  assert.ok(invoiceLabels.includes("✅ Crypto Receive"));
-  assert.ok(invoiceLabels.includes("📄 Open Collection Center"));
-  assert.ok(invoiceLabels.includes("All Providers"));
-  assert.ok(callbackActions(invoiceKeyboard).includes("PP:INV"));
-  assert.ok(callbackActions(invoiceKeyboard).includes("PROVIDER_INV:stripe"));
-  assert.ok(callbackActions(invoiceKeyboard).includes("PROVIDER_INV:crypto"));
-  assert.ok(callbackActions(invoiceKeyboard).includes("PROVIDERS"));
+  assert.ok(invoiceLabels.includes("🚀 Open Transferly"));
+  assert.ok(invoiceLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(invoiceLabels.includes("✅ PayPal Invoices"), false);
+  assert.equal(invoiceLabels.includes("✅ Stripe Payments"), false);
+  assert.equal(invoiceLabels.includes("All Providers"), false);
+  assert.equal(callbackActions(invoiceKeyboard).includes("PP:INV"), false);
 
   const payoutKeyboard = buildPayoutCenterKeyboard(ctx(), admin);
   const payoutLabels = labels(payoutKeyboard);
-  assert.ok(payoutLabels.includes("✅ PayPal Payouts"));
-  assert.ok(payoutLabels.includes("✅ Stripe Payouts"));
-  assert.ok(payoutLabels.includes("🛠 Wise Send"));
-  assert.ok(payoutLabels.includes("🛠 Flutterwave Transfers"));
-  assert.ok(payoutLabels.includes("🛠 Crypto Send"));
-  assert.ok(payoutLabels.includes("💸 Open Sending Center"));
-  assert.ok(payoutLabels.includes("All Providers"));
-  assert.ok(callbackActions(payoutKeyboard).includes("PP:PO"));
-  assert.ok(callbackActions(payoutKeyboard).includes("PROVIDER_PO:stripe"));
-  assert.ok(callbackActions(payoutKeyboard).includes("PROVIDER_LANE:wise:send"));
-  assert.ok(callbackActions(payoutKeyboard).includes("PROVIDERS"));
+  assert.ok(payoutLabels.includes("🚀 Open Transferly"));
+  assert.ok(payoutLabels.includes(CONTROL_LABELS.settings));
+  assert.equal(payoutLabels.includes("✅ PayPal Payouts"), false);
+  assert.equal(payoutLabels.includes("🛠 Wise Send"), false);
+  assert.equal(payoutLabels.includes("All Providers"), false);
+  assert.equal(callbackActions(payoutKeyboard).includes("PP:PO"), false);
 });
 
-test("operations command center mirrors Mini App and admin recovery actions", () => {
+test("operations command center hands off to the Mini App", () => {
   const keyboard = buildOpsCommandCenterKeyboard(ctx());
   const opsLabels = labels(keyboard);
-  assert.ok(opsLabels.includes("📊 Activity"));
-  assert.ok(opsLabels.includes("👥 Clients"));
-  assert.ok(opsLabels.includes("⚠️ Issues"));
-  assert.ok(opsLabels.includes("🛡️ Risk"));
-  assert.ok(opsLabels.includes("🔐 Security"));
-  assert.ok(opsLabels.includes("🧺 Orders"));
-  assert.ok(opsLabels.includes("🔄 Reconcile"));
-  assert.ok(opsLabels.includes("🧾 Payment Audit"));
-  assert.ok(opsLabels.includes("📊 Bot Analytics"));
-  assert.ok(opsLabels.includes("🤖 Bot Ops"));
-  assert.ok(opsLabels.includes("🔍 Status"));
-  assert.ok(opsLabels.includes("💳 Provider Dashboard"));
-  assert.ok(opsLabels.includes("🚀 Open Dashboard"));
-  assert.ok(opsLabels.includes("🧾 Open Studio"));
-  assert.ok(callbackActions(keyboard).includes("ACTIVITY"));
-  assert.ok(callbackActions(keyboard).includes("PAYMENT_AUDIT"));
-  assert.ok(callbackActions(keyboard).includes("PROVIDERS"));
+  assert.ok(opsLabels.includes(CONTROL_LABELS.settings));
+  assert.ok(opsLabels.includes("🚀 Open Transferly"));
+  assert.equal(opsLabels.includes("📊 Activity"), false);
+  assert.equal(opsLabels.includes("🧾 Payment Audit"), false);
+  assert.equal(opsLabels.includes("💳 Provider Dashboard"), false);
+  assert.equal(callbackActions(keyboard).includes("ACTIVITY"), false);
+  assert.equal(callbackActions(keyboard).includes("PAYMENT_AUDIT"), false);
+  assert.equal(callbackActions(keyboard).includes("PROVIDERS"), false);
 });
 
 test("provider record keyboards return to their originating provider workspace", () => {
@@ -344,6 +470,14 @@ test("capabilities allow authorized users to use services but block payment ops"
   assert.equal(getActionCapability("MENU_ACCOUNT"), CAPABILITIES.ACCOUNT_READ);
   assert.equal(getActionCapability("MENU_ADMIN"), CAPABILITIES.SYSTEM_STATUS);
   assert.equal(getActionCapability("MENU_SUPPORT"), CAPABILITIES.PUBLIC);
+  assert.equal(getActionCapability("APP"), CAPABILITIES.PUBLIC);
+  assert.equal(getActionCapability("ACCOUNT"), CAPABILITIES.ACCOUNT_READ);
+  assert.equal(getActionCapability("NOTIFICATIONS"), CAPABILITIES.PUBLIC);
+  assert.equal(getActionCapability("SETTINGS"), CAPABILITIES.PUBLIC);
+  assert.equal(getCommandCapability("app"), CAPABILITIES.PUBLIC);
+  assert.equal(getCommandCapability("account"), CAPABILITIES.ACCOUNT_READ);
+  assert.equal(getCommandCapability("notifications"), CAPABILITIES.PUBLIC);
+  assert.equal(getCommandCapability("settings"), CAPABILITIES.PUBLIC);
   assert.equal(getCommandCapability("stripe"), CAPABILITIES.SERVICES_USE);
   assert.equal(getCommandCapability("paypal"), CAPABILITIES.SERVICES_USE);
   assert.equal(getCommandCapability("invoices"), CAPABILITIES.PAYMENTS_READ);
@@ -397,8 +531,8 @@ test("owner user-management keyboards include duration presets and confirmation 
 test("all generated inline callback actions have router coverage", async () => {
   const service = searchServices("paypal")[0];
   const stripeService = searchServices("stripe")[0];
-  const walletService = searchServices("opay")[0];
-  const walletLane = getServiceLane(walletService, "wallet-record");
+  const walletService = searchServices("faker-data")[0];
+  const walletLane = getServiceLane(walletService, "sandbox-payload");
   const invoiceList = buildPayPalListKeyboard(
     ctx(),
     "invoice",
@@ -419,6 +553,7 @@ test("all generated inline callback actions have router coverage", async () => {
     ...callbackActions(buildStartKeyboard(ctx(), ownerAccess)),
     ...callbackActions(buildMainMenuKeyboard(ctx(), ownerAccess)),
     ...callbackActions(buildMainMenuKeyboard(ctx(), { role: ROLES.USER, status: STATUS.ACTIVE, isAuthorized: true })),
+    ...callbackActions(buildSupportKeyboard(ctx(), ownerAccess)),
     ...callbackActions(buildCommandHubKeyboard(ctx(), ownerAccess)),
     ...callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_COLLECT", ownerAccess)),
     ...callbackActions(buildCommandSectionKeyboard(ctx(), "MENU_SEND", ownerAccess)),
@@ -451,14 +586,12 @@ test("all generated inline callback actions have router coverage", async () => {
   ]);
   actionSet.delete("BACK");
 
-  const calls = [];
   const handlers = new Proxy({
     getService: () => service,
   }, {
     get(target, prop) {
       if (prop in target) return target[prop];
       return async (...args) => {
-        calls.push([String(prop), args]);
       };
     },
   });
@@ -469,16 +602,11 @@ test("all generated inline callback actions have router coverage", async () => {
 
   const uncovered = [];
   for (const action of actionSet) {
-    const handled =
-      await handleServiceCallback(ctx(), action, deps) ||
-      await handlePaymentCallback(ctx(), action, deps) ||
-      await handleUserCallback(ctx(), action, deps) ||
-      await handlePublicCallback(ctx(), action, deps);
+    const handled = isMiniAppDelegatedAction(action) || await handlePublicCallback(ctx(), action, deps);
     if (!handled) uncovered.push(action);
   }
 
   assert.deepEqual(uncovered, []);
-  assert.ok(calls.length > 0);
 });
 
 test("back navigation uses the saved previous screen", () => {
@@ -488,7 +616,7 @@ test("back navigation uses the saved previous screen", () => {
   assert.equal(popBackAction(fakeCtx), "MENU");
 
   const backLabels = labels(buildBackKeyboard(fakeCtx));
-  assert.deepEqual(backLabels, ["⬅️ Back", "🏠 Main Menu"]);
+  assert.deepEqual(backLabels, ["⬅️ Back", "Start"]);
 });
 
 test("parent inline routes replace child screens in the navigation stack", () => {
@@ -516,14 +644,43 @@ test("parent inline routes replace child screens in the navigation stack", () =>
   assert.equal(popBackAction(paypalCtx), "SERVICE:paypal");
 });
 
-test("stale callback recovery opens the closest fresh workspace", () => {
+test("stale callback recovery returns to clean navigation", () => {
   const owner = { role: ROLES.OWNER, status: STATUS.ACTIVE, isAuthorized: true, isAdmin: true, isOwner: true };
-  assert.ok(labels(buildCallbackRecoveryKeyboard(ctx(), "USER_D:123", owner)).includes("📋 List Users"));
-  assert.ok(labels(buildCallbackRecoveryKeyboard(ctx(), "PP:INV_D:inv_1", owner)).includes("📄 Official Invoices"));
-  assert.ok(labels(buildCallbackRecoveryKeyboard(ctx(), "INVOICES", owner)).includes("✅ PayPal Invoices"));
-  assert.ok(labels(buildCallbackRecoveryKeyboard(ctx(), "OPS", owner)).includes("🧾 Payment Audit"));
-  assert.ok(labels(buildCallbackRecoveryKeyboard(ctx(), "PAYMENT_AUDIT", owner)).includes("💳 Provider Dashboard"));
-  assert.ok(labels(buildCallbackRecoveryKeyboard(ctx(), "SERVICE:paypal", owner)).includes("Verified Wallets"));
+  for (const action of ["USER_D:123", "PP:INV_D:inv_1", "INVOICES", "OPS", "PAYMENT_AUDIT", "SERVICE:paypal"]) {
+    const recoveryLabels = labels(buildCallbackRecoveryKeyboard(ctx(), action, owner));
+    assert.ok(recoveryLabels.includes("🚀 Open Transferly"));
+    assert.ok(recoveryLabels.includes(CONTROL_LABELS.account));
+    assert.ok(recoveryLabels.includes(CONTROL_LABELS.notifications));
+    assert.ok(recoveryLabels.includes(CONTROL_LABELS.settings));
+    assert.ok(recoveryLabels.includes(CONTROL_LABELS.help));
+    assert.equal(recoveryLabels.includes("🪪 Access"), false);
+    assert.equal(recoveryLabels.includes("🏥 Health"), false);
+    assert.equal(recoveryLabels.includes("👥 Users"), false);
+    assert.equal(recoveryLabels.includes("📄 Official Invoices"), false);
+    assert.equal(recoveryLabels.includes("🧾 Payment Audit"), false);
+    assert.equal(recoveryLabels.includes("Verified Wallets"), false);
+  }
+});
+
+test("bot errors classify into safe user-facing recovery messages", () => {
+  assert.deepEqual(classifyBotError({ response: { status: 403 } }), {
+    code: "access_verification_failed",
+    severity: "warn",
+    status: 403,
+    userMessage: "Transferly could not verify access for that request. Use /support if you need help.",
+  });
+  assert.deepEqual(classifyBotError({ response: { status: 409 } }), {
+    code: "state_conflict",
+    severity: "warn",
+    status: 409,
+    userMessage: "That action is no longer current. Open Transferly for the latest status.",
+  });
+  assert.deepEqual(classifyBotError({ code: "ETIMEDOUT" }), {
+    code: "api_network_error",
+    severity: "error",
+    status: null,
+    userMessage: "Transferly could not be reached. Try again shortly or use Help for support.",
+  });
 });
 
 test("payment duplicate guards block unsafe repeated actions", () => {

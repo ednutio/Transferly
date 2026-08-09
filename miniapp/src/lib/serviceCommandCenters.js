@@ -1,9 +1,11 @@
+import { isServiceAvailable } from './serviceCatalogueContract';
+
 function liveStatus(service) {
-  return service.status === 'available' ? 'live' : 'setup';
+  return isServiceAvailable(service) ? 'live' : 'setup';
 }
 
 function serviceRoute(service, to) {
-  return service.status === 'available' ? to : '';
+  return isServiceAvailable(service) ? to : '';
 }
 
 function commandLane(service, id, title, subtitle, to, bullets, options = {}) {
@@ -24,7 +26,7 @@ function notificationCommandCenter(service) {
     key: service.slug,
     title: `${service.title} Command Center`,
     eyebrow: 'Verified notification workspace',
-    statusLabel: service.status === 'available' ? 'Live notification lanes' : 'Notification setup',
+    statusLabel: isServiceAvailable(service) ? 'Live notification lanes' : 'Notification setup',
     description:
       `Use ${service.title} from one Transferly workspace for custom notifications, deposit context, saved templates, and support-safe receipt history.`,
     capabilities: ['Custom notification', 'Deposit context', 'Template reuse', 'Vault lookup'],
@@ -58,7 +60,7 @@ function walletCommandCenter(service) {
     key: service.slug,
     title: `${service.title} Wallet Command Center`,
     eyebrow: 'Verified wallet workspace',
-    statusLabel: service.status === 'available' ? 'Wallet record lanes live' : 'Wallet record setup',
+    statusLabel: isServiceAvailable(service) ? 'Wallet record lanes live' : 'Wallet record setup',
     description:
       `Operate ${service.title} as a Transferly wallet-record workspace with record generation, support context, activity review, and related wallet services in one place.`,
     capabilities: ['Wallet record builder', 'Support context', 'Activity review', 'Related wallets'],
@@ -116,7 +118,7 @@ const fixedCommandCenters = {
     capabilities: ['Demo payloads', 'QA screenshots', 'Training data', 'Safe test labels'],
     lanes: [
       ['sandbox-payload', 'Sandbox Payload', 'Open activity with clearly marked test context.', '/miniapp/activity', ['Demo-only records', 'QA context', 'Training use']],
-      ['studio-preview', 'Studio Preview', 'Use the studio for screenshot and receipt-flow QA.', '/miniapp/studio', ['Preview inputs', 'Visual checks', 'Safe labels']],
+      ['studio-preview', 'Studio Preview', 'Use the studio for screenshot and receipt-flow QA.', '/miniapp/studio?service=faker-data', ['Preview inputs', 'Visual checks', 'Safe labels']],
       ['vault-review', 'Vault Review', 'Inspect sandbox receipts and duplicates in the vault.', '/miniapp/vault', ['Stored records', 'Duplicate checks', 'Support handoff']],
       ['operator-training', 'Operator Training', 'Pair test data with marketplace playbooks.', '/miniapp/ops', ['Runbook examples', 'Provider drills', 'Review practice']]
     ]
@@ -127,7 +129,7 @@ const fixedCommandCenters = {
     capabilities: ['Receipt search', 'Duplication', 'Export review', 'Support handoff'],
     lanes: [
       ['vault-search', 'Vault Search', 'Search and inspect provider receipt records.', '/miniapp/vault', ['Receipt lookup', 'Provider filters', 'Customer context']],
-      ['duplicate-receipt', 'Duplicate Receipt', 'Reuse prior receipt structure inside the studio.', '/miniapp/studio', ['Faster recreation', 'Context carryover', 'Preview workflow']],
+      ['record-review', 'Record Review', 'Inspect prior receipt records without creating a new payment claim.', '/miniapp/vault', ['Audit context', 'Stored records', 'Support review']],
       ['support-handoff', 'Support Handoff', 'Attach receipt details to a support request.', '/miniapp/support', ['Receipt evidence', 'Order context', 'Telegram support']],
       ['activity-trail', 'Activity Trail', 'Review related payment, receipt, and operator events.', '/miniapp/activity', ['Timeline view', 'Status changes', 'Recent actions']]
     ]
@@ -221,7 +223,7 @@ function fixedCommandCenter(service) {
 }
 
 export function getServiceCommandCenter(service) {
-  if (!service || service.category === 'Payment Providers') {
+  if (!service || !isServiceAvailable(service) || service.category === 'Payment Providers') {
     return null;
   }
 

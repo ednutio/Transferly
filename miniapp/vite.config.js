@@ -13,6 +13,10 @@ export default defineConfig({
         target: apiProxyTarget,
         changeOrigin: true,
       },
+      '/health': {
+        target: apiProxyTarget,
+        changeOrigin: true,
+      },
       '/webhooks': {
         target: apiProxyTarget,
         changeOrigin: true,

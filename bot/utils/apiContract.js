@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { PROVIDER_CONTRACT_VERSION } = require('./providerWorkspaces');
 
 const ADMIN_AUTH_HEADER = 'Authorization';
 const IDEMPOTENCY_HEADER = 'Idempotency-Key';
@@ -17,6 +18,25 @@ const adminRoutes = Object.freeze({
   deadLetters: '/api/admin/dead-letters',
   webhooks: '/api/admin/webhooks',
   reconciliationRun: '/api/admin/reconciliation/run',
+});
+
+const providerRoutes = Object.freeze({
+  providers: '/api/providers',
+  readiness: '/api/providers/readiness',
+  provider: (provider) => `/api/providers/${encodeURIComponent(provider)}`,
+  providerReadiness: (provider) => `/api/providers/${encodeURIComponent(provider)}/readiness`,
+  providerHealth: (provider) => `/api/providers/${encodeURIComponent(provider)}/health`,
+  providerStatus: (provider) => `/api/providers/${encodeURIComponent(provider)}/status`,
+  actionPreflight: (provider, operation) =>
+    `/api/providers/${encodeURIComponent(provider)}/actions/${encodeURIComponent(operation)}/preflight`,
+  lanes: (provider) => `/api/providers/${encodeURIComponent(provider)}/lanes`,
+  lane: (provider, laneId) => `/api/providers/${encodeURIComponent(provider)}/lanes/${encodeURIComponent(laneId)}`,
+  invoices: (provider) => `/api/providers/${encodeURIComponent(provider)}/invoices`,
+  invoicePreview: (provider) => `/api/providers/${encodeURIComponent(provider)}/invoices/preview`,
+  payouts: (provider) => `/api/providers/${encodeURIComponent(provider)}/payouts`,
+  payoutPreview: (provider) => `/api/providers/${encodeURIComponent(provider)}/payouts/preview`,
+  balance: (provider) => `/api/providers/${encodeURIComponent(provider)}/balance`,
+  activity: (provider) => `/api/providers/${encodeURIComponent(provider)}/activity`,
 });
 
 function buildQuery(params = {}) {
@@ -44,6 +64,11 @@ function createMutationIdempotencyKey(path, body = {}) {
       : '';
   const safePath = String(path || 'mutation').replace(/[^a-zA-Z0-9:_/-]/g, '-');
   return `bot:${safePath}:${bodyHint || randomUUID()}:${randomUUID()}`;
+}
+
+function createRequestId(prefix = 'bot') {
+  const safePrefix = String(prefix || 'bot').replace(/[^a-zA-Z0-9:_-]/g, '-');
+  return `${safePrefix}:${randomUUID()}`;
 }
 
 class ApiContractError extends Error {
@@ -131,6 +156,21 @@ function validateApiResponseContract(data, contract, context = {}) {
 
 const contractShapes = Object.freeze({
   okObject: { type: 'object' },
+  errorResponse: {
+    type: 'object',
+    fields: {
+      error: {
+        type: 'object',
+        fields: {
+          message: { type: 'string' },
+          code: { type: 'string', optional: true },
+          retryAfter: { type: 'any', optional: true },
+        },
+      },
+      requestId: { type: 'string', optional: true },
+      retryAfter: { type: 'any', optional: true },
+    },
+  },
   dataArray: {
     type: 'object',
     fields: {
@@ -149,6 +189,178 @@ const contractShapes = Object.freeze({
     fields: {
       data: { type: 'array' },
       providers: { type: 'array', optional: true },
+      contract_version: { type: 'string', optional: true },
+    },
+  },
+  providerCapabilityList: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'array',
+        items: {
+          type: 'object',
+          fields: {
+            slug: { type: 'string' },
+            display_name: { type: 'string' },
+            operations: { type: 'object' },
+            lanes: { type: 'array' },
+          },
+        },
+      },
+      contract_version: { type: 'string', optional: true },
+      requestId: { type: 'string', optional: true },
+    },
+  },
+  providerLaneList: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'array',
+        items: {
+          type: 'object',
+          fields: {
+            id: { type: 'string' },
+            label: { type: 'string' },
+            intent: { type: 'string' },
+            bot_action: { type: 'string', allowNull: true, optional: true },
+          },
+        },
+      },
+      provider: { type: 'string', optional: true },
+      contract_version: { type: 'string', optional: true },
+      requestId: { type: 'string', optional: true },
+    },
+  },
+  providerActivityList: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'array',
+        items: {
+          type: 'object',
+          fields: {
+            type: { type: 'string' },
+            provider: { type: 'string' },
+            id: { type: 'string' },
+            status: { type: 'string' },
+            label: { type: 'string' },
+          },
+        },
+      },
+      pagination: { type: 'object', optional: true },
+      provider: { type: 'string', optional: true },
+      contract_version: { type: 'string', optional: true },
+      requestId: { type: 'string', optional: true },
+    },
+  },
+  providerReadinessList: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'array',
+        items: {
+          type: 'object',
+          fields: {
+            provider: { type: 'string' },
+            display_name: { type: 'string' },
+            ready: { type: 'boolean' },
+            operations: { type: 'array' },
+            lanes: { type: 'array' },
+            recommended_next_steps: { type: 'array' },
+          },
+        },
+      },
+      contract_version: { type: 'string', optional: true },
+      requestId: { type: 'string', optional: true },
+    },
+  },
+  providerReadiness: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'object',
+        fields: {
+          provider: { type: 'string' },
+          display_name: { type: 'string' },
+          ready: { type: 'boolean' },
+          operations: { type: 'array' },
+          lanes: { type: 'array' },
+          recommended_next_steps: { type: 'array' },
+        },
+      },
+      provider: { type: 'string', optional: true },
+      contract_version: { type: 'string', optional: true },
+      requestId: { type: 'string', optional: true },
+    },
+  },
+  providerHealth: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'object',
+        fields: {
+          provider: { type: 'string' },
+          display_name: { type: 'string' },
+          provider_status: { type: 'string' },
+          score: { type: 'number' },
+          status: { type: 'string' },
+          failed_webhooks: { type: 'number' },
+          recent_webhooks: { type: 'number' },
+          unresolved_issues: { type: 'number' },
+          reasons: { type: 'array' },
+          next_actions: { type: 'array' },
+        },
+      },
+      provider: { type: 'string', optional: true },
+      contract_version: { oneOf: [PROVIDER_CONTRACT_VERSION], optional: true },
+      requestId: { type: 'string', optional: true },
+    },
+  },
+  providerStatus: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'object',
+        fields: {
+          provider: { type: 'string' },
+          display_name: { type: 'string' },
+          status: { type: 'string' },
+          ready: { type: 'boolean' },
+          provider_status: { type: 'string', optional: true },
+          health_status: { type: 'string' },
+          health_score: { type: 'number' },
+          operations: { type: 'array' },
+          lanes: { type: 'array' },
+          warnings: { type: 'array' },
+          next_actions: { type: 'array' },
+        },
+      },
+      provider: { type: 'string', optional: true },
+      contract_version: { oneOf: [PROVIDER_CONTRACT_VERSION], optional: true },
+      requestId: { type: 'string', optional: true },
+    },
+  },
+  providerActionPreflight: {
+    type: 'object',
+    fields: {
+      data: {
+        type: 'object',
+        fields: {
+          allowed: { type: 'boolean' },
+          provider: { type: 'string' },
+          operation: { type: 'string' },
+          label: { type: 'string' },
+          status: { type: 'string' },
+          reason: { type: 'string', allowNull: true },
+          code: { type: 'string', allowNull: true },
+          supported_providers: { type: 'array' },
+          warnings: { type: 'array' },
+          next_actions: { type: 'array' },
+        },
+      },
+      provider: { type: 'string', optional: true },
+      contract_version: { oneOf: [PROVIDER_CONTRACT_VERSION], optional: true },
+      requestId: { type: 'string', optional: true },
     },
   },
   health: {
@@ -170,5 +382,8 @@ module.exports = {
   buildQuery,
   contractShapes,
   createMutationIdempotencyKey,
+  createRequestId,
+  providerRoutes,
+  PROVIDER_CONTRACT_VERSION,
   validateApiResponseContract,
 };

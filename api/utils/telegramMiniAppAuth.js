@@ -3,7 +3,12 @@ const { createHmac, timingSafeEqual } = require('node:crypto');
 const { AppError } = require('./errors');
 
 function parseInitData(initData) {
-  const params = new URLSearchParams(String(initData || ''));
+  const rawInitData = String(initData || '').trim();
+  if (!rawInitData) {
+    throw new AppError(401, 'TELEGRAM_INIT_DATA_EMPTY', 'Telegram init data is empty.');
+  }
+
+  const params = new URLSearchParams(rawInitData);
   const hash = params.get('hash');
 
   if (!hash) {
@@ -60,12 +65,25 @@ function verifySignature({ hash, dataCheckString, botToken }) {
   }
 }
 
-function verifyAuthDate(authDate, expiresInSeconds, nowSeconds = Math.floor(Date.now() / 1000)) {
+function verifyAuthDate(
+  authDate,
+  expiresInSeconds,
+  nowSeconds = Math.floor(Date.now() / 1000),
+  futureSkewSeconds = 30
+) {
+  if (!Number.isInteger(expiresInSeconds) || expiresInSeconds <= 0) {
+    throw new AppError(
+      503,
+      'TELEGRAM_INIT_DATA_EXPIRY_INVALID',
+      'Telegram Mini App authentication expiry is not configured safely.'
+    );
+  }
+
   if (!Number.isInteger(authDate) || authDate <= 0) {
     throw new AppError(401, 'TELEGRAM_AUTH_DATE_INVALID', 'Telegram init data auth date is invalid.');
   }
 
-  if (authDate > nowSeconds + 300) {
+  if (authDate > nowSeconds + futureSkewSeconds) {
     throw new AppError(401, 'TELEGRAM_AUTH_DATE_INVALID', 'Telegram init data auth date is invalid.');
   }
 
@@ -74,7 +92,7 @@ function verifyAuthDate(authDate, expiresInSeconds, nowSeconds = Math.floor(Date
   }
 }
 
-function validateTelegramMiniAppInitData(initData, { botToken, expiresInSeconds }) {
+function validateTelegramMiniAppInitData(initData, { botToken, expiresInSeconds, futureSkewSeconds } = {}) {
   if (!botToken) {
     throw new AppError(503, 'TELEGRAM_MINI_APP_AUTH_DISABLED', 'Telegram Mini App authentication is not configured.');
   }
@@ -85,7 +103,7 @@ function validateTelegramMiniAppInitData(initData, { botToken, expiresInSeconds 
     dataCheckString: parsed.dataCheckString,
     botToken
   });
-  verifyAuthDate(parsed.authDate, expiresInSeconds);
+  verifyAuthDate(parsed.authDate, expiresInSeconds, undefined, futureSkewSeconds);
 
   if (!parsed.user || !parsed.user.id) {
     throw new AppError(401, 'TELEGRAM_USER_REQUIRED', 'Telegram init data does not include a user.');

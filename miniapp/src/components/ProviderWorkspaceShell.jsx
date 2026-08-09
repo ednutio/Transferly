@@ -14,13 +14,20 @@ import { getProviderWorkspaceRoute } from '../lib/providerManifests';
 
 const statusTone = {
   live: 'text-emerald-200 border-emerald-400/30 bg-emerald-400/10',
+  'sandbox-ready': 'text-emerald-200 border-emerald-400/30 bg-emerald-400/10',
   healthy: 'text-emerald-200 border-emerald-400/30 bg-emerald-400/10',
   connected: 'text-emerald-200 border-emerald-400/30 bg-emerald-400/10',
+  preview: 'text-sky-100 border-sky-400/30 bg-sky-400/10',
   setup: 'text-sky-100 border-sky-400/30 bg-sky-400/10',
+  'needs-env': 'text-amber-100 border-amber-400/30 bg-amber-400/10',
+  'needs-webhook': 'text-amber-100 border-amber-400/30 bg-amber-400/10',
+  'needs-review': 'text-amber-100 border-amber-400/30 bg-amber-400/10',
   pending: 'text-sky-100 border-sky-400/30 bg-sky-400/10',
   retrying: 'text-sky-100 border-sky-400/30 bg-sky-400/10',
   degraded: 'text-amber-100 border-amber-400/30 bg-amber-400/10',
   'rate-limited': 'text-amber-100 border-amber-400/30 bg-amber-400/10',
+  unsupported: 'text-[var(--tg-hint-color)] border-white/10 bg-white/5',
+  unavailable: 'text-[var(--tg-hint-color)] border-white/10 bg-white/5',
   success: 'text-emerald-200 border-emerald-400/30 bg-emerald-400/10',
   error: 'text-red-100 border-red-400/30 bg-red-400/10',
   disabled: 'text-[var(--tg-hint-color)] border-white/10 bg-white/5'
@@ -89,7 +96,10 @@ function Badge({ children, tone = 'default' }) {
   const toneClass = statusTone[tone] || 'text-[var(--tg-subtitle-text-color)] border-white/10 bg-white/5';
 
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-black uppercase tracking-[0.12em] ${toneClass}`}>
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-black uppercase tracking-[0.12em] ${toneClass}`}
+      title={typeof children === 'string' ? children : undefined}
+    >
       {children}
     </span>
   );
@@ -194,10 +204,11 @@ function ProviderBrandPanel({ manifest }) {
               href={resource.href}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex min-h-[40px] items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.055] px-3 text-xs font-black text-[var(--tg-text-color)]"
+              className="miniapp-pressable miniapp-touch-target inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.055] px-3 text-xs font-black text-[var(--tg-text-color)] motion-safe:transition hover:bg-white/[0.08]"
+              aria-label={`Open ${resource.label}`}
             >
               {resource.label}
-              <ExternalLink size={13} />
+              <ExternalLink size={13} aria-hidden="true" />
             </a>
           ))}
         </div>
@@ -215,7 +226,7 @@ function WorkspaceState({ state, error, onRetry, children }) {
         className="rounded-[24px] border border-[var(--tg-destructive-text-color)]/30 bg-[var(--tg-destructive-text-color)]/10 p-5"
       >
         <div className="flex items-start gap-3">
-          <AlertCircle className="mt-0.5 shrink-0 text-[var(--tg-destructive-text-color)]" size={20} />
+          <AlertCircle className="mt-0.5 shrink-0 text-[var(--tg-destructive-text-color)]" size={20} aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <p className="text-sm font-black text-[var(--tg-text-color)]">Provider workspace unavailable</p>
             <p className="mt-1 text-xs font-bold leading-5 text-[var(--tg-subtitle-text-color)]">
@@ -228,9 +239,9 @@ function WorkspaceState({ state, error, onRetry, children }) {
             type="button"
             onClick={onRetry}
             aria-label="Retry loading provider workspace"
-            className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-2xl bg-[var(--tg-button-color)] px-4 text-sm font-black text-[var(--tg-button-text-color)]"
+            className="miniapp-pressable miniapp-touch-target mt-4 inline-flex items-center gap-2 rounded-2xl bg-[var(--tg-button-color)] px-4 text-sm font-black text-[var(--tg-button-text-color)] motion-safe:transition"
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} aria-hidden="true" />
             Retry
           </button>
         ) : null}
@@ -250,7 +261,7 @@ function WorkspaceState({ state, error, onRetry, children }) {
         aria-busy={stateCopy.spin ? 'true' : undefined}
         className="rounded-[24px] border border-white/10 bg-white/[0.045] p-5 text-center"
       >
-        <Icon className={`mx-auto text-[var(--tg-button-color)] ${stateCopy.spin ? 'animate-spin' : ''}`} size={22} />
+        <Icon className={`mx-auto text-[var(--tg-button-color)] ${stateCopy.spin ? 'motion-safe:animate-spin' : ''}`} size={22} aria-hidden="true" />
         <p className="mt-3 text-sm font-black text-[var(--tg-text-color)]">{stateCopy.title}</p>
         <p className="mt-1 text-xs font-bold leading-5 text-[var(--tg-subtitle-text-color)]">{stateCopy.detail}</p>
         {canRetry ? (
@@ -258,9 +269,9 @@ function WorkspaceState({ state, error, onRetry, children }) {
             type="button"
             onClick={onRetry}
             aria-label="Retry provider workspace"
-            className="mt-4 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.065] px-4 text-sm font-black text-[var(--tg-text-color)]"
+            className="miniapp-pressable miniapp-touch-target mt-4 inline-flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/[0.065] px-4 text-sm font-black text-[var(--tg-text-color)] motion-safe:transition hover:bg-white/[0.09]"
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} aria-hidden="true" />
             Retry
           </button>
         ) : null}
@@ -305,9 +316,10 @@ export default function ProviderWorkspaceShell({
       <section className="overflow-hidden rounded-[28px] border border-white/10 bg-[linear-gradient(150deg,rgba(255,255,255,0.075),rgba(255,255,255,0.03))] p-4 shadow-[0_22px_70px_rgba(0,0,0,0.24)]">
         <Link
           to="/miniapp/services"
-          className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-white/10 bg-white/[0.045] px-3 text-xs font-black uppercase tracking-[0.12em] text-[var(--tg-subtitle-text-color)]"
+          className="miniapp-pressable miniapp-touch-target inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.045] px-3 text-xs font-black uppercase tracking-[0.12em] text-[var(--tg-subtitle-text-color)] motion-safe:transition hover:bg-white/[0.08] hover:text-[var(--tg-text-color)]"
+          aria-label="Back to provider services"
         >
-          <ArrowLeft size={14} />
+          <ArrowLeft size={14} aria-hidden="true" />
           Services
         </Link>
 
@@ -350,11 +362,12 @@ export default function ProviderWorkspaceShell({
                 href={manifest.docsUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.045] px-3 text-xs font-black text-[var(--tg-text-color)]"
+                className="miniapp-pressable miniapp-touch-target inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.045] px-3 text-xs font-black text-[var(--tg-text-color)] motion-safe:transition hover:bg-white/[0.08]"
+                aria-label={`Open ${manifest.displayName} documentation`}
               >
-                <BookOpen size={15} />
+                <BookOpen size={15} aria-hidden="true" />
                 Docs
-                <ExternalLink size={13} />
+                <ExternalLink size={13} aria-hidden="true" />
               </a>
             ) : null}
             {manifest.supportUrl ? (
@@ -362,10 +375,11 @@ export default function ProviderWorkspaceShell({
                 href={manifest.supportUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.045] px-3 text-xs font-black text-[var(--tg-text-color)]"
+                className="miniapp-pressable miniapp-touch-target inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.045] px-3 text-xs font-black text-[var(--tg-text-color)] motion-safe:transition hover:bg-white/[0.08]"
+                aria-label={`Open ${manifest.displayName} support`}
               >
                 Help
-                <ExternalLink size={13} />
+                <ExternalLink size={13} aria-hidden="true" />
               </a>
             ) : null}
           </div>
@@ -375,7 +389,7 @@ export default function ProviderWorkspaceShell({
       <ProviderBrandPanel manifest={manifest} />
 
       {lanes.length ? (
-        <nav className="flex gap-2 overflow-x-auto rounded-[24px] border border-white/10 bg-[var(--tg-secondary-bg-color)] p-2" aria-label={`${manifest.displayName} lanes`}>
+        <nav className="miniapp-provider-tabs flex w-full max-w-full gap-1.5 overflow-x-auto rounded-[22px] border border-[var(--miniapp-border-color)] bg-[var(--miniapp-secondary-surface)] p-1.5" aria-label={`${manifest.displayName} lanes`}>
           {lanes.map((lane) => {
             const isActive = lane.id === activeLane;
 
@@ -383,13 +397,15 @@ export default function ProviderWorkspaceShell({
               <Link
                 key={lane.id}
                 to={getProviderWorkspaceRoute(manifest.slug, lane.id)}
-                className={`min-h-[42px] shrink-0 rounded-2xl px-4 py-2 text-center text-xs font-black transition ${
+                className={`miniapp-provider-tab miniapp-touch-target shrink-0 rounded-2xl px-3.5 py-2 text-center text-xs font-black motion-safe:transition ${
                   isActive
-                    ? 'bg-[var(--provider-accent-soft)] text-[var(--tg-text-color)] ring-1 ring-[var(--provider-accent-border)]'
-                    : 'text-[var(--tg-subtitle-text-color)] hover:bg-white/[0.045] hover:text-[var(--tg-text-color)]'
+                    ? 'bg-[var(--provider-accent-soft)] text-[var(--miniapp-text-primary)] ring-1 ring-[var(--provider-accent-border)]'
+                    : 'text-[var(--miniapp-text-secondary)] hover:bg-[var(--miniapp-nav-hover-bg)] hover:text-[var(--miniapp-text-primary)]'
                 }`}
                 aria-current={isActive ? 'page' : undefined}
+                aria-label={`${lane.label}${isActive ? ', current lane' : ''}`}
               >
+                {isActive ? <span className="sr-only">Current lane: </span> : null}
                 <span className="block sm:hidden">{lane.shortLabel || lane.label}</span>
                 <span className="hidden sm:block">{lane.label}</span>
               </Link>
@@ -399,12 +415,12 @@ export default function ProviderWorkspaceShell({
       ) : null}
 
       {quickActions.length ? (
-        <section className="grid gap-2 sm:grid-cols-3">
+        <section className="grid min-w-0 gap-2 sm:grid-cols-3">
           {quickActions.map((action) => {
             const content = (
               <>
                 <span className="min-w-0 flex-1">{action.label}</span>
-                {action.external ? <ExternalLink size={14} /> : null}
+                {action.external ? <ExternalLink size={14} aria-hidden="true" /> : null}
               </>
             );
 
@@ -415,7 +431,8 @@ export default function ProviderWorkspaceShell({
                   href={action.to}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex min-h-[46px] items-center gap-2 rounded-[18px] border border-white/10 bg-white/[0.045] px-4 text-sm font-black text-[var(--tg-text-color)]"
+                  className="miniapp-pressable miniapp-touch-target inline-flex items-center gap-2 rounded-[18px] border border-white/10 bg-white/[0.045] px-4 text-sm font-black text-[var(--tg-text-color)] motion-safe:transition hover:bg-white/[0.08]"
+                  aria-label={`Open ${action.label}`}
                 >
                   {content}
                 </a>
@@ -426,7 +443,8 @@ export default function ProviderWorkspaceShell({
               <Link
                 key={action.label}
                 to={action.to}
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-[18px] border border-white/10 bg-white/[0.045] px-4 text-sm font-black text-[var(--tg-text-color)]"
+                className="miniapp-pressable miniapp-touch-target inline-flex items-center gap-2 rounded-[18px] border border-white/10 bg-white/[0.045] px-4 text-sm font-black text-[var(--tg-text-color)] motion-safe:transition hover:bg-white/[0.08]"
+                aria-label={action.label}
               >
                 {content}
               </Link>

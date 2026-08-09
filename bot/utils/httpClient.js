@@ -115,6 +115,9 @@ function normalizeOptions(options = {}, url) {
   if (options.requestId && !headers[REQUEST_ID_HEADER]) {
     headers[REQUEST_ID_HEADER] = options.requestId;
   }
+  if (options.correlationId && !headers['X-Correlation-Id']) {
+    headers['X-Correlation-Id'] = options.correlationId;
+  }
   if (options.idempotencyKey && !headers[IDEMPOTENCY_HEADER]) {
     headers[IDEMPOTENCY_HEADER] = options.idempotencyKey;
   }
@@ -174,7 +177,8 @@ function enrichError(error, context = {}) {
     method,
     url,
     status,
-    requestId
+    requestId,
+    correlationId: context.correlationId || requestId || null
   };
   return error;
 }
@@ -199,10 +203,19 @@ function validateResponseContract(response, contract, context = {}) {
 
 async function request(method, ctx, url, data, options = {}) {
   const requestId = options.requestId || getContextRequestId(ctx) || randomUUID();
-  const normalized = normalizeOptions({ ...options, requestId }, url);
+  const correlationId = options.correlationId || getContextRequestId(ctx) || requestId;
+  const normalized = normalizeOptions({ ...options, requestId, correlationId }, url);
   const retry = shouldRetryMethod(method, normalized);
-  const { retry: _retry, admin: _admin, requestId: _requestId, idempotencyKey: _idempotencyKey, contract, ...axiosOptions } = normalized;
-  const context = { method: method.toUpperCase(), url, requestId };
+  const {
+    retry: _retry,
+    admin: _admin,
+    requestId: _requestId,
+    correlationId: _correlationId,
+    idempotencyKey: _idempotencyKey,
+    contract,
+    ...axiosOptions
+  } = normalized;
+  const context = { method: method.toUpperCase(), url, requestId, correlationId };
   try {
     let response;
     if (method === 'get') {

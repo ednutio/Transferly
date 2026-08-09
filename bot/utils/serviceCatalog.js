@@ -1,8 +1,8 @@
 const SERVICE_GROUPS = [
   {
     id: "BANK",
-    title: "Verified Wallets",
-    description: "Create Transferly wallet records for support and receipt workflows.",
+    title: "Legacy Wallet Records",
+    description: "Review retired wallet-record integrations and their availability.",
     slugs: ["opay", "kuda", "palmpay"],
   },
   {
@@ -13,8 +13,8 @@ const SERVICE_GROUPS = [
   },
   {
     id: "FLASH",
-    title: "Verified Notifications",
-    description: "Create branded Transferly notification receipts.",
+    title: "Legacy Notifications",
+    description: "Review retired notification integrations without generating provider replicas.",
     slugs: [
       "binance",
       "bybit",
@@ -29,9 +29,9 @@ const SERVICE_GROUPS = [
   },
   {
     id: "CRYPTO",
-    title: "Receipt Vault",
-    description: "Crypto and provider receipt review workflows.",
-    slugs: ["crypto-receipts"],
+    title: "Transaction Records",
+    description: "Authoritative transaction records and receipt-vault review workflows.",
+    slugs: ["transaction-record", "crypto-receipts"],
   },
   {
     id: "UTILITIES",
@@ -51,35 +51,38 @@ const SERVICE_GROUPS = [
   },
 ];
 
+const AVAILABLE_SERVICE_STATUSES = new Set(["active", "sandbox"]);
+
 const SERVICE_CATALOG = [
-  { slug: "ai-reply", title: "Support AI Reply", category: "Featured", status: "available", badge: "New", launchMode: "info" },
-  { slug: "articles", title: "Ops Playbooks", category: "Knowledge Library", status: "available", badge: "Utility", launchMode: "info" },
-  { slug: "faker-data", title: "Sandbox Test Data", category: "Sandbox Tools", status: "available", badge: "Utility", launchMode: "info" },
-  { slug: "opay", title: "Opay", category: "Verified Wallets", status: "available", badge: "Popular", receiptType: "bank" },
-  { slug: "kuda", title: "Kuda", category: "Verified Wallets", status: "available", badge: "Popular", receiptType: "bank" },
-  { slug: "palmpay", title: "Palmpay", category: "Verified Wallets", status: "comingSoon", badge: "Soon", receiptType: "bank" },
-  { slug: "binance", title: "Binance", category: "Verified Notifications", status: "available", badge: "Live", receiptType: "email" },
-  { slug: "bybit", title: "Bybit", category: "Verified Notifications", status: "available", badge: "Live", receiptType: "email" },
-  { slug: "coinbase", title: "Coinbase", category: "Verified Notifications", status: "available", badge: "Live", receiptType: "email" },
-  { slug: "paypal", title: "PayPal", category: "Payment Providers", status: "available", badge: "Live", receiptType: "email" },
-  { slug: "stripe", title: "Stripe Connect", category: "Payment Providers", status: "available", badge: "Adapter", receiptType: "email" },
-  { slug: "paystack", title: "Paystack", category: "Payment Providers", status: "available", badge: "Adapter", receiptType: "email" },
-  { slug: "flutterwave", title: "Flutterwave", category: "Payment Providers", status: "available", badge: "Adapter", receiptType: "email" },
-  { slug: "crypto", title: "Crypto Commerce", category: "Payment Providers", status: "available", badge: "Adapter", receiptType: "email" },
-  { slug: "crypto-com", title: "Crypto.com", category: "Verified Notifications", status: "available", badge: "Live", receiptType: "email" },
-  { slug: "wise", title: "Wise", category: "Payment Providers", status: "available", badge: "Live", receiptType: "email" },
-  { slug: "cash-app", title: "Cash App", category: "Verified Notifications", status: "available", badge: "New", receiptType: "email" },
-  { slug: "zelle", title: "Zelle", category: "Verified Notifications", status: "available", badge: "New", receiptType: "email" },
-  { slug: "venmo", title: "Venmo", category: "Verified Notifications", status: "available", badge: "New", receiptType: "email" },
-  { slug: "trust-wallet", title: "Trust Wallet", category: "Verified Notifications", status: "available", badge: "New", receiptType: "email" },
-  { slug: "gcash", title: "GCash", category: "Verified Notifications", status: "available", badge: "New", receiptType: "email" },
-  { slug: "crypto-receipts", title: "Receipt Vault", category: "Receipt Vault", status: "available", badge: "Live", receiptType: "email" },
-  { slug: "support-sites", title: "Support Desk", category: "Support Desk", status: "available", badge: "Suite", launchMode: "info" },
-  { slug: "pass-clone", title: "Security Center", category: "Security Center", status: "available", badge: "Suite", launchMode: "info" },
-  { slug: "wallet-tracker", title: "Provider Balance Tracker", category: "Provider Balance Tracker", status: "available", badge: "New", launchMode: "info" },
-  { slug: "qr-code", title: "Payment QR", category: "Payment QR", status: "available", badge: "New", launchMode: "info" },
-  { slug: "link-shortener", title: "Payment Link Shortener", category: "Payment Links", status: "available", badge: "New", launchMode: "info" },
-  { slug: "investinnova", title: "Workflow Templates", category: "Template Marketplace", status: "available", badge: "Premium", launchMode: "info" },
+  { slug: "transaction-record", title: "Verified Transaction Record", category: "Transaction Records", status: "active", badge: "Verified", executionMode: "authoritative" },
+  { slug: "ai-reply", title: "Support AI Reply", category: "Featured", status: "active", badge: "Live", launchMode: "info" },
+  { slug: "articles", title: "Ops Playbooks", category: "Knowledge Library", status: "active", badge: "Live", launchMode: "info" },
+  { slug: "faker-data", title: "Sandbox Test Data", category: "Sandbox Tools", status: "sandbox", badge: "Sandbox", receiptType: "bank", executionMode: "sandbox", launchMode: "info" },
+  { slug: "opay", title: "Opay", category: "Legacy Wallet Records", status: "disabled", badge: "Disabled" },
+  { slug: "kuda", title: "Kuda", category: "Legacy Wallet Records", status: "disabled", badge: "Disabled" },
+  { slug: "palmpay", title: "Palmpay", category: "Legacy Wallet Records", status: "disabled", badge: "Disabled" },
+  { slug: "binance", title: "Binance", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "bybit", title: "Bybit", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "coinbase", title: "Coinbase", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "paypal", title: "PayPal", category: "Payment Providers", status: "active", badge: "Live" },
+  { slug: "stripe", title: "Stripe Connect", category: "Payment Providers", status: "active", badge: "Adapter" },
+  { slug: "paystack", title: "Paystack", category: "Payment Providers", status: "active", badge: "Adapter" },
+  { slug: "flutterwave", title: "Flutterwave", category: "Payment Providers", status: "active", badge: "Adapter" },
+  { slug: "crypto", title: "Crypto Commerce", category: "Payment Providers", status: "active", badge: "Adapter" },
+  { slug: "crypto-com", title: "Crypto.com", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "wise", title: "Wise", category: "Payment Providers", status: "active", badge: "Live" },
+  { slug: "cash-app", title: "Cash App", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "zelle", title: "Zelle", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "venmo", title: "Venmo", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "trust-wallet", title: "Trust Wallet", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "gcash", title: "GCash", category: "Legacy Notifications", status: "disabled", badge: "Disabled" },
+  { slug: "crypto-receipts", title: "Receipt Vault", category: "Receipt Vault", status: "active", badge: "Live" },
+  { slug: "support-sites", title: "Support Desk", category: "Support Desk", status: "preview", badge: "Preview", launchMode: "info" },
+  { slug: "pass-clone", title: "Security Center", category: "Legacy Security Tools", status: "disabled", badge: "Disabled", launchMode: "info" },
+  { slug: "wallet-tracker", title: "Provider Balance Tracker", category: "Provider Balance Tracker", status: "preview", badge: "Preview", launchMode: "info" },
+  { slug: "qr-code", title: "Payment QR", category: "Payment QR", status: "preview", badge: "Preview", launchMode: "info" },
+  { slug: "link-shortener", title: "Payment Link Shortener", category: "Legacy Payment Links", status: "disabled", badge: "Disabled", launchMode: "info" },
+  { slug: "investinnova", title: "Workflow Templates", category: "Template Marketplace", status: "preview", badge: "Preview", launchMode: "info" },
 ];
 
 const PAYMENT_PROVIDER_SLUGS = new Set(["paypal", "stripe", "wise", "paystack", "flutterwave", "crypto"]);
@@ -234,7 +237,11 @@ function getGroup(groupId) {
 }
 
 function canGenerateService(service) {
-  return Boolean(service?.receiptType && service.status === "available");
+  return Boolean(
+    service?.receiptType &&
+      service.status === "sandbox" &&
+      service.executionMode === "sandbox",
+  );
 }
 
 function getServiceGroupId(service) {
@@ -245,17 +252,24 @@ function getServiceGroupId(service) {
 function serviceSummary(service) {
   if (!service) return "Unknown service.";
   if (canGenerateService(service)) {
-    const flow = service.receiptType === "bank" ? "Wallet-record receipt" : "Notification receipt";
-    return `${flow} service in the ${service.category} workspace.`;
+    return "Creates permanently labelled test data for sandbox and QA use only.";
   }
-  if (service.status === "comingSoon") {
-    return "This service is visible in the catalog but is not enabled for generation yet.";
+  if (service.status === "disabled") {
+    return "This legacy integration is disabled and cannot generate records.";
   }
-  return "This catalog service is available as an informational or web-app workspace entry.";
+  if (service.status === "preview") {
+    return "This service is visible for preview but is not enabled for execution.";
+  }
+  if (service.executionMode === "authoritative") {
+    return "Creates records only from existing authoritative Transferly transactions.";
+  }
+  return "This service is available through its supported Transferly workspace.";
 }
 
 function getServiceCommandCenter(service) {
-  if (!service || PAYMENT_PROVIDER_SLUGS.has(service.slug)) return null;
+  if (!service || !AVAILABLE_SERVICE_STATUSES.has(service.status) || PAYMENT_PROVIDER_SLUGS.has(service.slug)) {
+    return null;
+  }
   const template = SERVICE_COMMAND_CENTER_OVERRIDES[service.slug] || CATEGORY_COMMAND_CENTERS[service.category];
   if (!template) return null;
 
@@ -265,7 +279,7 @@ function getServiceCommandCenter(service) {
     capabilities: template.capabilities || [],
     lanes: (template.lanes || []).map((lane) => ({
       ...lane,
-      status: service.status === "available" ? lane.status || "live" : "setup",
+      status: lane.status || "live",
     })),
   };
 }

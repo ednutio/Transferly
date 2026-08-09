@@ -2,13 +2,28 @@ const express = require('express');
 
 const {
   createServiceLaneActionIntentController,
+  getServiceController,
   getServiceCommandCenterSummaryController,
-  getServiceLaneDetailController
+  getServiceLaneDetailController,
+  getServiceTemplatesController,
+  listServicesController
 } = require('../controllers/serviceController');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { requireAuthenticatedUser } = require('../middleware/authenticateRequest');
 
 const serviceRouter = express.Router();
+
+serviceRouter.get(
+  '/',
+  requireAuthenticatedUser,
+  asyncHandler(listServicesController)
+);
+
+serviceRouter.get(
+  '/:slug/templates',
+  requireAuthenticatedUser,
+  asyncHandler(getServiceTemplatesController)
+);
 
 serviceRouter.get(
   '/:slug/command-center',
@@ -26,6 +41,12 @@ serviceRouter.post(
   '/:slug/lanes/:laneId/actions',
   requireAuthenticatedUser,
   asyncHandler(createServiceLaneActionIntentController)
+);
+
+serviceRouter.get(
+  '/:slug',
+  requireAuthenticatedUser,
+  asyncHandler(getServiceController)
 );
 
 module.exports = {

@@ -1527,7 +1527,7 @@ export function PayoutsSection() {
         title="Start sending work inside a provider workspace."
         body="Choose the provider lane that matches the transfer method, then use this dashboard to compare queue state and exception handling."
         links={sendingWorkspaceLinks}
-        legacyActionLabel="Use aggregate request"
+        legacyActionLabel="Request payout"
         onLegacyAction={() => setShowComposer(true)}
       />
       {showComposer ? <PayoutComposer onClose={() => setShowComposer(false)} availableBalance={availableBalance} /> : null}

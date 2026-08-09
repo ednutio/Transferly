@@ -2,8 +2,13 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 
 const config = require('../config');
-const { telegramMiniAppLoginController } = require('../controllers/authController');
+const {
+  logoutController,
+  refreshSessionController,
+  telegramMiniAppLoginController
+} = require('../controllers/authController');
 const { asyncHandler } = require('../middleware/asyncHandler');
+const { requireAuthenticatedUser } = require('../middleware/authenticateRequest');
 
 const router = express.Router();
 
@@ -21,7 +26,10 @@ const authRateLimiter = rateLimit({
   }
 });
 
+router.post('/telegram', authRateLimiter, asyncHandler(telegramMiniAppLoginController));
 router.post('/telegram-mini-app', authRateLimiter, asyncHandler(telegramMiniAppLoginController));
+router.post('/refresh', authRateLimiter, requireAuthenticatedUser, asyncHandler(refreshSessionController));
+router.post('/logout', requireAuthenticatedUser, asyncHandler(logoutController));
 
 module.exports = {
   authRoutes: router

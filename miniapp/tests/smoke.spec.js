@@ -247,8 +247,159 @@ const receiptRecord = {
   created_at: '2026-05-28T10:00:00.000Z'
 };
 
+const providerDisplayNames = {
+  paypal: 'PayPal',
+  stripe: 'Stripe',
+  crypto: 'Crypto Commerce',
+  paystack: 'Paystack',
+  flutterwave: 'Flutterwave',
+  wise: 'Wise'
+};
+
+const providerSlugs = Object.keys(providerDisplayNames);
+
+function getMockProviderOperations(provider) {
+  return {
+    invoices: {
+      status: ['paypal', 'stripe', 'paystack', 'flutterwave', 'crypto'].includes(provider) ? 'live' : 'setup',
+      implemented: ['paypal', 'stripe', 'paystack', 'flutterwave', 'crypto'].includes(provider)
+    },
+    payouts: {
+      status: ['paypal', 'crypto'].includes(provider) ? 'live' : 'setup',
+      implemented: ['paypal', 'crypto'].includes(provider)
+    },
+    balance: {
+      status: ['paypal', 'stripe', 'crypto'].includes(provider) ? 'live' : 'setup',
+      implemented: ['paypal', 'stripe', 'crypto'].includes(provider)
+    },
+    activity: {
+      status: 'live',
+      implemented: true
+    }
+  };
+}
+
+function getMockProviderLanes(provider) {
+  const laneSeeds = [
+    ['overview', 'Overview', 'overview'],
+    ['invoices', 'Collections', 'collect'],
+    ['payouts', 'Sending', 'send'],
+    ['balances', 'Balances', 'balance'],
+    ['activity', 'Activity', 'activity']
+  ];
+
+  return laneSeeds.map(([id, label, intent]) => ({
+    id,
+    label,
+    intent,
+    bot_action: `provider:${provider}:${id}`
+  }));
+}
+
+function buildProviderCapability(provider) {
+  return {
+    slug: provider,
+    display_name: providerDisplayNames[provider] || provider,
+    operations: getMockProviderOperations(provider),
+    lanes: getMockProviderLanes(provider)
+  };
+}
+
+function buildProviderReadiness(provider) {
+  const operations = getMockProviderOperations(provider);
+
+  return {
+    provider,
+    display_name: providerDisplayNames[provider] || provider,
+    ready: Object.values(operations).some((operation) => operation.implemented),
+    operations: Object.entries(operations).map(([operation, value]) => ({ operation, ...value })),
+    lanes: getMockProviderLanes(provider),
+    recommended_next_steps: []
+  };
+}
+
+function buildProviderHealth(provider) {
+  return providerHealth.find((item) => item.provider === provider) || {
+    provider,
+    display_name: providerDisplayNames[provider] || provider,
+    provider_status: provider === 'wise' ? 'setup' : 'ready',
+    score: provider === 'wise' ? 58 : 90,
+    status: provider === 'wise' ? 'setup' : 'healthy',
+    failed_webhooks: 0,
+    recent_webhooks: 0,
+    unresolved_issues: 0,
+    reasons: [],
+    next_actions: []
+  };
+}
+
+function buildProviderStatus(provider) {
+  const health = buildProviderHealth(provider);
+  const readiness = buildProviderReadiness(provider);
+
+  return {
+    provider,
+    display_name: providerDisplayNames[provider] || provider,
+    status: readiness.ready ? 'ready' : 'setup',
+    ready: readiness.ready,
+    provider_status: health.provider_status,
+    health_status: health.status,
+    health_score: health.score,
+    operations: readiness.operations,
+    lanes: readiness.lanes,
+    warnings: health.reasons || [],
+    next_actions: health.next_actions || []
+  };
+}
+
+function buildProviderPreflight(provider, operation) {
+  const providerOperations = getMockProviderOperations(provider);
+  const operationState = providerOperations[operation] || { status: 'setup', implemented: false };
+  const allowed = Boolean(operationState.implemented && operationState.status === 'live');
+
+  return {
+    allowed,
+    provider,
+    operation,
+    label: operation.charAt(0).toUpperCase() + operation.slice(1),
+    status: operationState.status,
+    reason: allowed ? 'Action ready.' : 'Provider operation is gated until setup completes.',
+    code: allowed ? 'PROVIDER_ACTION_READY' : 'PROVIDER_OPERATION_NOT_AVAILABLE',
+    supported_providers: ['paypal', 'stripe', 'crypto'],
+    warnings: [],
+    next_actions: []
+  };
+}
+
+function buildProviderBalance(provider) {
+  const balances = {
+    paypal: { available: '1250.00', currency: 'USD' },
+    stripe: { available: '3210.50', currency: 'USD' },
+    crypto: { available: '84.00', currency: 'USD' }
+  };
+
+  return balances[provider] || { available: '0.00', currency: 'USD' };
+}
+
+function buildProviderActivity(provider) {
+  return [
+    {
+      id: `${provider}_activity_1001`,
+      type: 'invoice',
+      provider,
+      label: `${providerDisplayNames[provider] || provider} invoice sync`,
+      status: 'processed'
+    }
+  ];
+}
+
 async function mockTransferlyApi(page, options = {}) {
-  const { seedTokens = true, onTelegramMiniAppLogin } = options;
+  const {
+    seedTokens = true,
+    onTelegramMiniAppLogin,
+    providerFailures = {},
+    onApiRequest
+  } = options;
 
   if (seedTokens) {
     await page.addInitScript(() => {
@@ -260,25 +411,98 @@ async function mockTransferlyApi(page, options = {}) {
   await page.route(/\/api(\/|$)/, async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    const method = route.request().method();
+    const requestHeaders = route.request().headers();
+    const requestId = requestHeaders['x-request-id'] || 'req-miniapp-test';
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Accept, Authorization, Content-Type, X-Request-Id, X-Telegram-Init-Data, X-Telegram-Start-Param, X-Transferly-Client',
+      'Access-Control-Allow-Headers': 'Accept, Authorization, Content-Type, X-Request-Id, X-Transferly-Client',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
     };
+    const responseHeaders = { ...corsHeaders, 'x-request-id': requestId };
 
-    const json = (payload) =>
-      route.fulfill({
-        status: 200,
+    onApiRequest?.({ path, method, headers: requestHeaders });
+
+    const json = (payload, status = 200, headers = {}) => {
+      const body =
+        payload && typeof payload === 'object' && !Array.isArray(payload) && !payload.requestId
+          ? { ...payload, requestId }
+          : payload;
+
+      return route.fulfill({
+        status,
         contentType: 'application/json',
-        headers: corsHeaders,
-        body: JSON.stringify(payload)
+        headers: { ...responseHeaders, ...headers },
+        body: JSON.stringify(body)
+      });
+    };
+
+    const failJson = (failure = {}) =>
+      route.fulfill({
+        status: failure.status || 503,
+        contentType: 'application/json',
+        headers: {
+          ...responseHeaders,
+          ...(failure.retryAfter ? { 'retry-after': String(failure.retryAfter) } : {}),
+          ...(failure.headers || {}),
+          'x-request-id': failure.requestId || requestId
+        },
+        body: JSON.stringify({
+          error: {
+            message: failure.message || 'Provider API unavailable.',
+            code: failure.code || 'API_ERROR',
+            retryAfter: failure.retryAfter
+          },
+          retryAfter: failure.retryAfter,
+          requestId: failure.requestId || requestId
+        })
       });
 
-    if (route.request().method() === 'OPTIONS') {
+    if (method === 'OPTIONS') {
       await route.fulfill({
         status: 204,
-        headers: corsHeaders,
+        headers: responseHeaders,
         body: ''
+      });
+      return;
+    }
+
+    const failure = providerFailures[`${method} ${path}`] || providerFailures[path];
+    if (failure) {
+      await failJson(failure);
+      return;
+    }
+
+    if (path === '/api/health/client') {
+      await json({
+        ok: true,
+        status: 'healthy',
+        contractVersion: '2026-07-client-health-v1',
+        environment: 'test',
+        api: {
+          available: true,
+          mode: 'test'
+        },
+        auth: {
+          telegramMiniApp: {
+            enabled: true,
+            launchUrlConfigured: true,
+            expiresInSeconds: 86400
+          }
+        },
+        cors: {
+          allowedOriginCount: 1
+        },
+        deployment: {
+          frontendOriginConfigured: true,
+          miniAppOriginConfigured: true
+        },
+        featureFlags: {
+          telegramMiniApp: true,
+          providerWorkspace: true
+        },
+        degraded: false,
+        nextActions: []
       });
       return;
     }
@@ -287,7 +511,7 @@ async function mockTransferlyApi(page, options = {}) {
       await json({
         platform: {
           platform_name: 'Transferly',
-          brand_color: '#f8812d',
+          brand_color: '#2aabee',
           bank_slip_cost: 10,
           email_receipt_cost: 5
         },
@@ -318,6 +542,132 @@ async function mockTransferlyApi(page, options = {}) {
       return;
     }
 
+    if (path === '/api/providers') {
+      await json({
+        data: providerSlugs.map(buildProviderCapability),
+        contract_version: '2026-06-provider-v1'
+      });
+      return;
+    }
+
+    if (path === '/api/providers/readiness') {
+      await json({
+        data: providerSlugs.map(buildProviderReadiness),
+        contract_version: '2026-06-provider-v1'
+      });
+      return;
+    }
+
+    const providerRouteMatch = path.match(/^\/api\/providers\/([^/]+)(?:\/(.*))?$/);
+    if (providerRouteMatch) {
+      const provider = decodeURIComponent(providerRouteMatch[1]);
+      const rest = providerRouteMatch[2] || '';
+
+      if (!providerSlugs.includes(provider)) {
+        await json({
+          error: {
+            message: 'Provider not found.',
+            code: 'PROVIDER_NOT_FOUND'
+          }
+        }, 404);
+        return;
+      }
+
+      if (!rest) {
+        await json({
+          data: buildProviderCapability(provider),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'readiness') {
+        await json({
+          data: buildProviderReadiness(provider),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'health') {
+        await json({
+          data: buildProviderHealth(provider),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'status') {
+        await json({
+          data: buildProviderStatus(provider),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'lanes') {
+        await json({
+          data: getMockProviderLanes(provider),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      const preflightMatch = rest.match(/^actions\/([^/]+)\/preflight$/);
+      if (preflightMatch) {
+        const operation = decodeURIComponent(preflightMatch[1]);
+        await json({
+          data: buildProviderPreflight(provider, operation),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'balance') {
+        await json({
+          balance: buildProviderBalance(provider),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'activity') {
+        await json({
+          data: buildProviderActivity(provider),
+          provider,
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'invoices') {
+        await json({
+          data: [invoiceRecord, stripeInvoiceRecord].filter((invoice) => invoice.provider === provider),
+          provider,
+          pagination: { page: 1, page_size: 50, total: 1, has_next_page: false },
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+
+      if (rest === 'payouts') {
+        await json({
+          data: [payoutRecord, cryptoPayoutRecord].filter((payout) => payout.provider === provider),
+          provider,
+          pagination: { page: 1, page_size: 50, total: 1, has_next_page: false },
+          contract_version: '2026-06-provider-v1'
+        });
+        return;
+      }
+    }
+
     if (path === '/api/receipt/generate') {
       await json({
         receipt: {
@@ -337,7 +687,7 @@ async function mockTransferlyApi(page, options = {}) {
       return;
     }
 
-    if (path === '/api/user/me/top-up-orders' && route.request().method() === 'POST') {
+    if (path === '/api/user/me/top-up-orders' && method === 'POST') {
       const body = route.request().postDataJSON();
       await json({
         order: {
@@ -369,7 +719,7 @@ async function mockTransferlyApi(page, options = {}) {
       return;
     }
 
-    if (path === '/api/payouts' && route.request().method() === 'POST') {
+    if (path === '/api/payouts' && method === 'POST') {
       const body = route.request().postDataJSON();
       await json({
         payout_id: 'payout_miniapp_1001',
@@ -428,7 +778,7 @@ async function mockTransferlyApi(page, options = {}) {
       return;
     }
 
-    if (path === '/api/admin/dead-letters/dead_letter_stripe_1001/recover' && route.request().method() === 'POST') {
+    if (path === '/api/admin/dead-letters/dead_letter_stripe_1001/recover' && method === 'POST') {
       await json({
         dead_letter: {
           ...deadLetterJobs[0],
@@ -593,12 +943,99 @@ test('mini app command center renders with mocked account data', async ({ page }
 
   await expect(page.getByText('Welcome back,')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Admin' })).toBeVisible();
+  await expect(page.getByTestId('miniapp-workspace-status')).toBeVisible();
+  await expect(page.getByTestId('miniapp-workspace-status')).toContainText(/Runtime|Viewport|Session|Alerts/);
   await expect(page.getByLabel('Mini app session health')).toContainText('Session health');
   await expect(page.getByText(/Telegram session detected|Browser preview mode/).last()).toBeVisible();
   await expect(page.getByRole('link', { name: /AO Admin Operator/ })).toBeVisible();
   await expect(page.getByText('5,000 pts').last()).toBeVisible();
   await expect(page.getByRole('link', { name: /Buy Points/i }).first()).toBeVisible();
   await expect(page.getByRole('link', { name: /Support AI Reply/i }).first()).toBeVisible();
+});
+
+test('mini app command search filters actions and navigates', async ({ page }) => {
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page);
+  await page.goto('/miniapp');
+
+  await page.getByRole('button', { name: 'Open Transferly command search' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Search Transferly' });
+  await expect(dialog).toBeVisible();
+
+  await page.getByRole('searchbox', { name: 'Search Transferly actions' }).fill('vault');
+  await expect(page.getByRole('button', { name: 'Open Receipt vault' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Open Receipt vault' }).click();
+  await expect(page).toHaveURL(/\/miniapp\/vault$/);
+  await expect(dialog).toBeHidden();
+});
+
+test('mini app checks client health without blocking workspace startup', async ({ page }) => {
+  const apiPaths = [];
+
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page, {
+    onApiRequest: ({ path }) => {
+      apiPaths.push(path);
+    }
+  });
+  await page.goto('/miniapp');
+
+  await expect(page.getByText('Welcome back,')).toBeVisible();
+  await expect.poll(() => apiPaths.includes('/api/health/client')).toBe(true);
+});
+
+test('mini app keeps the Telegram dark-blue wallet theme across core routes', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      pageErrors.push(message.text());
+    }
+  });
+
+  await primeMiniAppUi(page, { theme: 'dark' });
+  await mockTransferlyApi(page);
+
+  const routes = [
+    '/miniapp',
+    '/miniapp/services',
+    '/miniapp/wallet',
+    '/miniapp/profile',
+    '/miniapp/services/paypal/overview',
+    '/miniapp/services/stripe/overview'
+  ];
+
+  for (const width of [360, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+
+    for (const route of routes) {
+      await page.goto(route);
+      await expect(page.locator('.transferly-miniapp-skin').first()).toBeVisible();
+      await expect(page.locator('main, section').first()).toBeVisible();
+
+      const theme = await page.evaluate(() => {
+        const root = document.querySelector('.transferly-miniapp-skin') || document.documentElement;
+        const rootStyle = window.getComputedStyle(root);
+        const bodyStyle = window.getComputedStyle(document.body);
+        const documentRoot = document.documentElement;
+
+        return {
+          tgBg: rootStyle.getPropertyValue('--tg-bg-color').trim(),
+          tgButton: rootStyle.getPropertyValue('--tg-button-color').trim(),
+          bodyBg: bodyStyle.backgroundColor,
+          hasHorizontalOverflow: documentRoot.scrollWidth > documentRoot.clientWidth + 1
+        };
+      });
+
+      expect(theme.tgBg, `${route} at ${width}px`).toBe('#0b1524');
+      expect(theme.tgButton, `${route} at ${width}px`).toBe('#2aabee');
+      expect(theme.bodyBg, `${route} at ${width}px`).toBe('rgb(11, 21, 36)');
+      expect(theme.hasHorizontalOverflow, `${route} at ${width}px`).toBe(false);
+    }
+  }
+
+  expect(pageErrors).toEqual([]);
 });
 
 test('mini app shows Telegram launch guidance without a session', async ({ page }) => {
@@ -620,8 +1057,18 @@ test('mini app service catalog routes tiles into native service detail screens',
   await page.goto('/miniapp/services');
 
   await expect(page.getByRole('heading', { name: 'Services' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Flash Emails' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Bank Slips' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Transaction Records' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sandbox Tools' })).toBeVisible();
+  await expect(page.getByText('Flash Emails', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Bank Slips', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Opay', { exact: true })).toHaveCount(0);
+
+  await page.goto('/miniapp/services/opay');
+  await expect(page.getByRole('heading', { name: 'Opay' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Unavailable' })).toBeDisabled();
+  await expect(page.locator('a[href*="dashboard/generate"]')).toHaveCount(0);
+
+  await page.goto('/miniapp/services');
   await page.getByRole('link', { name: /PayPal Open workspace/i }).first().click();
 
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/overview$/);
@@ -629,124 +1076,26 @@ test('mini app service catalog routes tiles into native service detail screens',
   await expect(page.locator('a[href="/miniapp/services/paypal/invoices"]').first()).toBeVisible();
   await expect(page.locator('a[href="/miniapp/services/paypal/payouts"]').first()).toBeVisible();
   await expect(page.locator('a[href="/miniapp/services/paypal/developer"]').first()).toBeVisible();
-
-  await page.goto('/miniapp/services/paypal/payment-links');
-  await expect(page.getByRole('link', { name: 'PayPal home page' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Notifications 0' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Menu/i })).toBeVisible();
-  await expect(page.locator('h1').filter({ hasText: '$5,000.00' })).toBeVisible();
-  await expect(page.getByText('USD').first()).toBeVisible();
-  await expect(page.locator('p').filter({ hasText: 'Available balance' }).first()).toBeVisible();
-  await page.getByRole('button', { name: /Manage money/i }).click();
-  await expect(page.getByRole('link', { name: /Transfer to bank/i })).toHaveAttribute('href', '/miniapp/wallet?service=paypal');
-  await page.getByRole('button', { name: /Manage money/i }).click();
-  await expect(page.getByText('Quick access')).toBeVisible();
-  await expect(page.getByRole('link', { name: /Business Tools/i }).first()).toHaveAttribute('href', '/miniapp/services/paypal/overview');
-  await expect(page.getByRole('link', { name: /Invoicing/i })).toHaveAttribute('href', '/miniapp/services/paypal/invoices');
-  await expect(page.getByRole('link', { name: /Payment Links & Buttons/i })).toHaveAttribute(
-    'href',
-    '/miniapp/services/paypal/payment-links'
-  );
-  await expect(page.getByText('Business Performance')).toBeVisible();
-  await expect(page.getByText('All comparisons to previous 30 days')).toBeVisible();
-  await expect(page.getByText('Recent activity')).toBeVisible();
-  await expect(page.getByText('Customer account')).toBeVisible();
-  await expect(page.getByText('Create a Payment Link')).toBeVisible();
-  await page.getByRole('button', { name: /Build It/i }).click();
-  await expect(page.getByText('Enter a product or service name.')).toBeVisible();
-  await expect(page.getByText('Enter an amount greater than 0.')).toBeVisible();
-  await page.getByLabel('Product or service name').fill('Premium service');
-  await page.getByLabel('Price').fill('25.50');
-  await page.getByRole('button', { name: /Build It/i }).click();
-  await expect(page.getByText('Payment link is ready')).toBeVisible();
-  await expect(
-    page.getByRole('status').getByText('transferly-paypal://usd/Premium%20service-25.50')
-  ).toBeVisible();
-  await expect(page.getByRole('link', { name: /Customize/i })).toHaveAttribute(
-    'href',
-    '/miniapp/services/paypal/mail?mode=custom-mail'
-  );
-
-  await page.getByRole('button', { name: /Menu/i }).click();
-  await expect(page.getByRole('navigation', { name: 'PayPal service navigation' })).toContainText('Pay & Get Paid');
-  await expect(page.getByRole('navigation', { name: 'PayPal service navigation' })).toContainText('Developer');
-  await page.getByRole('button', { name: /Create/i }).click();
-  await expect(page.getByRole('link', { name: /Payment Link or Button/i })).toHaveAttribute(
-    'href',
-    '/miniapp/services/paypal/payment-links'
-  );
-  await expect(page.getByRole('link', { name: /Custom Mail/i })).toHaveAttribute(
-    'href',
-    '/miniapp/services/paypal/mail?mode=custom-mail'
-  );
-  await expect(page.getByRole('link', { name: /Deposit Mail/i })).toHaveAttribute(
-    'href',
-    '/miniapp/services/paypal/mail?mode=deposit-mail'
-  );
-  await expect(page.getByRole('link', { name: /Mail History/i })).toHaveAttribute('href', '/miniapp/vault?service=paypal');
-  await expect(page.getByRole('link', { name: /API credentials/i })).toHaveAttribute(
-    'href',
-    '/miniapp/services/paypal/developer'
-  );
-  await expect(page.getByRole('link', { name: /Back to Transferly/i })).toHaveAttribute('href', '/miniapp');
-  await expect(page.getByText('Copyright © 1999-2026 PayPal. All rights reserved.')).toBeVisible();
 });
 
-test('mini app PayPal sandbox operations complete payment workflows', async ({ page }) => {
+test('legacy PayPal replica routes fail closed into the provider workspace', async ({ page }) => {
   await primeMiniAppUi(page);
   await mockTransferlyApi(page);
-  await page.goto('/miniapp/services/paypal/payment-links');
 
-  await expect(page.getByRole('heading', { name: 'Payments, invoices, payouts, and tracking' })).toBeVisible();
-  await expect(page.getByText('Sandbox / test money only')).toBeVisible();
-  await expect(page.getByText(/Backend contract mirrors the PayPal Sandbox API paths configured in Transferly/)).toBeVisible();
-  await expect(page.locator('[aria-label="Send money navigation"]').getByRole('button', { name: 'Send' })).toBeVisible();
-  await expect(page.locator('[aria-label="Payment flow steps"]').getByText('Send')).toBeVisible();
+  for (const legacyLane of ['payment-links', 'mail']) {
+    await page.goto(`/miniapp/services/paypal/${legacyLane}`);
 
-  await page.getByRole('button', { name: /Validate/i }).click();
-  await expect(page.getByRole('status').getByText('Sandbox Personal Buyer')).toBeVisible();
-  await expect(page.getByRole('status').getByText('Verified')).toBeVisible();
-  await expect(page.getByRole('status').getByText('Personal Account')).toBeVisible();
-  await expect(page.locator('[aria-label="Payment flow steps"]').getByText('Preview')).toBeVisible();
+    await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/overview$/);
+    await expectProviderWorkspace(page, 'PayPal');
+    await expect(page.getByText('Sandbox / test money only')).toHaveCount(0);
+    await expect(page.getByText('Create a Payment Link')).toHaveCount(0);
+  }
 
-  await page.getByLabel('Amount').fill('88.25');
-  await page.getByLabel('Payment note').fill('QA payout validation');
-  await page.getByRole('button', { name: /Send sandbox payment/i }).click();
+  await page.goto('/miniapp/services/paypal/settings');
 
-  await expect(page.getByRole('heading', { name: 'Payment Confirmation' })).toBeVisible();
-  await expect(page.getByText('Sandbox / Test Payment Confirmation')).toBeVisible();
-    await expect(page.getByRole('status').getByText('Business Account').first()).toBeVisible();
-  await expect(page.getByText(/\$88\.25 USD/)).toBeVisible();
-  await expect(page.getByText(/PAYPAL-TXN-/).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: /Download image/i })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Download PDF/i })).toBeVisible();
-  await expect(page.locator('[aria-label="Payment flow steps"]').getByText('Confirmation')).toBeVisible();
-
-  await page.getByRole('tab', { name: /Invoices/i }).click();
-  await expect(page.getByRole('heading', { name: 'Invoicing' })).toBeVisible();
-  await page.getByLabel('Search invoices').fill('1001');
-  await expect(page.getByText('INV2-PAYP-1001')).toBeVisible();
-  await expect(page.getByText('INV2-PAYP-1002')).not.toBeVisible();
-  await expect(page.getByText('POST /v2/invoicing/invoices')).toBeVisible();
-
-  await page.getByRole('tab', { name: /Payouts/i }).click();
-  await expect(page.getByRole('heading', { name: 'Send a payout' })).toBeVisible();
-  await page.getByRole('button', { name: /Choose CSV\/TXT file/i }).click();
-  await expect(page.getByText('paypal-sandbox-payouts.csv')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Continue/i })).toBeDisabled();
-  await page.getByLabel(/I confirm this sandbox payout file/i).check();
-  await expect(page.getByRole('button', { name: /Continue/i })).toBeEnabled();
-  await expect(page.getByText('BATCH-PAYPAL-783912')).toBeVisible();
-  await expect(page.getByText('ITEM-PAYPAL-48102')).toBeVisible();
-
-  await page.getByRole('tab', { name: /Track/i }).click();
-  await page.getByRole('button', { name: /Track payment/i }).click();
-  await expect(page.getByText('Recipient validated')).toBeVisible();
-  await expect(page.getByText('Payment completed', { exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Transactions' })).toBeVisible();
-  await page.getByLabel('Search transactions').fill('PAYPAL-TXN-1001');
-  await page.getByRole('button', { name: /Details PAYPAL-TXN-1001/i }).click();
-  await expect(page.getByText('Sandbox payment completed with zero fee.')).toBeVisible();
+  await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/settings$/);
+  await expectProviderWorkspace(page, 'PayPal');
+  await expect(page.getByText('PayPal settings')).toBeVisible();
 });
 
 test('mini app service detail handles missing service slugs', async ({ page }) => {
@@ -761,7 +1110,7 @@ test('mini app service detail handles missing service slugs', async ({ page }) =
 
 test('mini app route audit stays nonblank and responsive across core screens', async ({ page }) => {
   // The route matrix checks every core screen across phone, tablet, and desktop viewports.
-  test.setTimeout(150000);
+  test.setTimeout(240000);
 
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -825,26 +1174,27 @@ test('mini app route audit stays nonblank and responsive across core screens', a
       await page.goto(route, { waitUntil: 'domcontentloaded' });
 
       const main = page.locator('main').first();
-      await expect(main).toBeVisible();
-      await expect.poll(async () => (await main.innerText()).trim().length).toBeGreaterThan(80);
-      await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+      const auditTarget = `${route} at ${viewport.width}px`;
+      await expect(main, auditTarget).toBeVisible({ timeout: 15000 });
+      await expect.poll(
+        async () => (await main.innerText()).trim().length,
+        { message: auditTarget, timeout: 15000 }
+      ).toBeGreaterThan(80);
       await expectNoHorizontalOverflow(page);
-      expect(pageErrors, `${route} at ${viewport.width}px`).toEqual([]);
+      expect(pageErrors, auditTarget).toEqual([]);
     }
   }
 });
 
 test.describe('mini app visual regression', () => {
-  test('PayPal service detail desktop baseline', async ({ page }) => {
+  test('PayPal provider workspace desktop baseline', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await primeMiniAppUi(page);
     await mockTransferlyApi(page);
-    await page.goto('/miniapp/services/paypal/payment-links');
+    await page.goto('/miniapp/services/paypal/overview');
 
-    await expect(page.getByRole('link', { name: 'PayPal home page' })).toBeVisible();
-    await expect(page.getByText('Business Performance')).toBeVisible();
-    await expect(page.getByText('Create a Payment Link')).toBeVisible();
-    await expect(page.getByText('Copyright © 1999-2026 PayPal. All rights reserved.')).toBeVisible();
+    await expectProviderWorkspace(page, 'PayPal');
+    await expect(page.getByText('Transferly shell stays primary')).toBeVisible();
     await expect(page).toHaveScreenshot('miniapp-service-paypal-desktop.png', {
       animations: 'disabled',
       fullPage: true,
@@ -910,7 +1260,52 @@ test('mini app provider command center scopes provider operations', async ({ pag
   await expect(page.getByText('Dead-letter job recovered')).toBeVisible();
 });
 
-for (const width of [360, 390, 430]) {
+test('mini app sends provider API correlation headers', async ({ page }) => {
+  const providerRequests = [];
+
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page, {
+    onApiRequest: (entry) => {
+      if (entry.method !== 'OPTIONS' && entry.path.startsWith('/api/providers')) {
+        providerRequests.push(entry);
+      }
+    }
+  });
+
+  await page.goto('/miniapp/services/stripe/overview');
+  await expectProviderWorkspace(page, 'Stripe');
+
+  expect(providerRequests.length).toBeGreaterThan(0);
+  for (const request of providerRequests) {
+    expect(request.headers['x-request-id'], request.path).toBeTruthy();
+    expect(request.headers['x-transferly-client'], request.path).toBe('telegram-miniapp');
+  }
+});
+
+test('mini app displays provider API error codes and request IDs', async ({ page }) => {
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page, {
+    providerFailures: {
+      'GET /api/providers/stripe/dashboard': {
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Provider API rate limit reached.',
+        retryAfter: '2',
+        requestId: 'req-provider-rate-limit'
+      }
+    }
+  });
+
+  await page.goto('/miniapp/services/stripe/overview');
+
+  await expect(page.getByText('Provider API rate limit reached.')).toBeVisible({ timeout: 10000 });
+  await expect(page.getByText('Status 429')).toBeVisible();
+  await expect(page.getByText('RATE_LIMITED')).toBeVisible();
+  await expect(page.getByText('Request req-provider-rate-limit')).toBeVisible();
+  await expect(page.getByText('Retry after 2s')).toBeVisible();
+});
+
+for (const width of [320, 360, 375, 390, 430]) {
   test(`mini app provider command center remains usable at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await primeMiniAppUi(page);
@@ -930,6 +1325,175 @@ for (const width of [360, 390, 430]) {
   });
 }
 
+test('mini app bottom navigation remains fixed while scrolling on small screens', async ({ page }) => {
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page);
+
+  for (const width of [320, 360, 375, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/miniapp/services/paypal/overview');
+
+    const nav = page.getByTestId('miniapp-bottom-navigation');
+    const panel = page.locator('.miniapp-bottom-nav-panel').first();
+    await expect(nav, `bottom nav is visible at ${width}px`).toBeVisible();
+    await expect(nav).toHaveCSS('position', 'fixed');
+    await expect(nav).toHaveCSS('z-index', '80');
+    await expect(nav).toHaveAttribute('data-miniapp-mode', /browser|compact|expanded|fullscreen/);
+    await expect(panel).toBeVisible();
+
+    const isViewportLayer = await nav.evaluate((element) => element.parentElement === document.body);
+    expect(isViewportLayer, `bottom nav is portaled to the viewport layer at ${width}px`).toBe(true);
+
+    const contentPadding = await page.evaluate(() => {
+      const shell = document.querySelector('.miniapp-shell-main');
+      return Number.parseFloat(window.getComputedStyle(shell).paddingBottom);
+    });
+    expect(contentPadding, `content reserves bottom nav space at ${width}px`).toBeGreaterThanOrEqual(90);
+
+    const scrollable = await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight + 160);
+    expect(scrollable, `test route is scrollable at ${width}px`).toBe(true);
+
+    const before = await panel.boundingBox();
+    expect(before, `bottom nav has a layout box before scroll at ${width}px`).toBeTruthy();
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await page.waitForTimeout(60);
+
+    const afterScroll = await panel.boundingBox();
+    expect(afterScroll, `bottom nav has a layout box after scroll at ${width}px`).toBeTruthy();
+    expect(Math.abs(afterScroll.y - before.y), `bottom nav y-position is stable at ${width}px`).toBeLessThanOrEqual(1);
+    expect(afterScroll.x, `bottom nav does not overflow left at ${width}px`).toBeGreaterThanOrEqual(0);
+    expect(afterScroll.x + afterScroll.width, `bottom nav does not overflow right at ${width}px`).toBeLessThanOrEqual(width);
+    expect(afterScroll.y + afterScroll.height, `bottom nav stays within viewport at ${width}px`).toBeLessThanOrEqual(844);
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(60);
+
+    const afterReturn = await panel.boundingBox();
+    expect(afterReturn, `bottom nav has a layout box after return scroll at ${width}px`).toBeTruthy();
+    expect(Math.abs(afterReturn.y - before.y), `bottom nav y-position is stable after return at ${width}px`).toBeLessThanOrEqual(1);
+  }
+});
+
+test('mini app tracks Telegram viewport modes and fullscreen transitions', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page, { seedTokens: false });
+  await page.route('**/telegram-web-app.js', async (route) => {
+    await route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        const handlers = {};
+        const webApp = {
+          version: '8.0',
+          platform: 'ios',
+          isExpanded: true,
+          isFullscreen: false,
+          viewportHeight: 720,
+          viewportStableHeight: 760,
+          safeAreaInset: { top: 6, right: 0, bottom: 12, left: 0 },
+          contentSafeAreaInset: { top: 10, right: 0, bottom: 24, left: 0 },
+          initData: 'query_id=fullscreen-client&user=%7B%22id%22%3A9003%2C%22first_name%22%3A%22Full%22%2C%22last_name%22%3A%22Screen%22%7D&auth_date=1770000000&hash=test-signature',
+          initDataUnsafe: {
+            start_param: 'dashboard',
+            user: {
+              id: 9003,
+              first_name: 'Full',
+              last_name: 'Screen'
+            }
+          },
+          themeParams: {},
+          isVersionAtLeast(version) {
+            const requested = String(version).split('.').map(Number);
+            const current = this.version.split('.').map(Number);
+            return current[0] > requested[0] || (current[0] === requested[0] && current[1] >= requested[1]);
+          },
+          ready() {},
+          expand() {
+            this.isExpanded = true;
+          },
+          requestFullscreen() {
+            this.isFullscreen = true;
+            this.viewportHeight = 844;
+            this.viewportStableHeight = 844;
+            handlers.fullscreenChanged?.();
+            handlers.viewportChanged?.();
+          },
+          exitFullscreen() {
+            this.isFullscreen = false;
+            this.viewportHeight = 720;
+            this.viewportStableHeight = 760;
+            handlers.fullscreenChanged?.();
+            handlers.viewportChanged?.();
+          },
+          onEvent(event, callback) {
+            handlers[event] = callback;
+          },
+          offEvent(event, callback) {
+            if (handlers[event] === callback) {
+              delete handlers[event];
+            }
+          },
+          setHeaderColor() {},
+          setBackgroundColor() {},
+          BackButton: {
+            show() {},
+            hide() {},
+            onClick() {},
+            offClick() {}
+          },
+          SettingsButton: {
+            show() {},
+            hide() {},
+            onClick() {},
+            offClick() {}
+          },
+          MainButton: {
+            setText() {},
+            enable() {},
+            show() {},
+            hide() {},
+            onClick() {},
+            offClick() {},
+            hideProgress() {}
+          },
+          HapticFeedback: {
+            impactOccurred() {},
+            notificationOccurred() {}
+          }
+        };
+        window.Telegram = { WebApp: webApp };
+      `
+    });
+  });
+
+  await page.goto('/miniapp#tgWebAppStartParam=dashboard');
+
+  const root = page.locator('.miniapp-shell-root').first();
+  await expect(root).toHaveAttribute('data-miniapp-mode', 'expanded');
+  await expect(root).toHaveAttribute('data-miniapp-platform', 'ios');
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.getComputedStyle(document.documentElement).getPropertyValue('--tg-content-safe-area-bottom').trim()
+      )
+    )
+    .toBe('24px');
+
+  await page.getByRole('button', { name: 'Enter fullscreen' }).click();
+  await expect(root).toHaveAttribute('data-miniapp-mode', 'fullscreen');
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        window.getComputedStyle(document.documentElement).getPropertyValue('--tg-viewport-stable-height').trim()
+      )
+    )
+    .toBe('844px');
+
+  await page.getByRole('button', { name: 'Exit fullscreen' }).click();
+  await expect(root).toHaveAttribute('data-miniapp-mode', 'expanded');
+});
+
 test('mini app exchanges Telegram init data for a Transferly session on launch', async ({ page }) => {
   let telegramLoginBody = null;
 
@@ -947,6 +1511,11 @@ test('mini app exchanges Telegram init data for a Transferly session on launch',
         const initData = 'query_id=telegram-test&user=%7B%22id%22%3A9001%2C%22first_name%22%3A%22Mini%22%2C%22last_name%22%3A%22User%22%7D&auth_date=1770000000&hash=test-signature';
         window.Telegram = {
           WebApp: {
+            version: '7.0',
+            isVersionAtLeast(version) {
+              const [major, minor] = String(version).split('.').map(Number);
+              return major < 7 || (major === 7 && minor <= 0);
+            },
             initData,
             initDataUnsafe: {
               start_param: 'wallet',
@@ -1002,6 +1571,260 @@ test('mini app exchanges Telegram init data for a Transferly session on launch',
   await expect(page.getByRole('link', { name: /MU Mini User/ })).toBeVisible();
 });
 
+test('mini app keeps the workspace usable when Telegram launch requests are temporarily unavailable', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockTransferlyApi(page, {
+    seedTokens: false,
+    providerFailures: {
+      '/api/health/client': {
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Transferly health check is temporarily unavailable.'
+      },
+      '/api/bootstrap': {
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Transferly bootstrap is temporarily unavailable.'
+      },
+      '/api/auth/telegram-mini-app': {
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Telegram session exchange is temporarily unavailable.'
+      }
+    }
+  });
+
+  await page.route('https://telegram.org/js/telegram-web-app.js', async (route) => {
+    await route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        window.Telegram = {
+          WebApp: {
+            version: '7.0',
+            isVersionAtLeast() {
+              return true;
+            },
+            initData: 'query_id=telegram-admin&user=%7B%22id%22%3A9001%2C%22first_name%22%3A%22Admin%22%2C%22last_name%22%3A%22Owner%22%7D&auth_date=1770000000&hash=test-signature',
+            initDataUnsafe: {
+              start_param: 'dashboard',
+              user: {
+                id: 9001,
+                first_name: 'Admin',
+                last_name: 'Owner',
+                username: 'admin_owner'
+              }
+            },
+            themeParams: {},
+            ready() {},
+            expand() {},
+            setHeaderColor() {},
+            setBackgroundColor() {},
+            BackButton: {
+              show() {},
+              hide() {},
+              onClick() {},
+              offClick() {}
+            },
+            SettingsButton: {
+              show() {},
+              hide() {},
+              onClick() {},
+              offClick() {}
+            },
+            MainButton: {
+              setText() {},
+              enable() {},
+              show() {},
+              hide() {},
+              onClick() {},
+              offClick() {},
+              hideProgress() {}
+            },
+            HapticFeedback: {
+              impactOccurred() {},
+              notificationOccurred() {}
+            }
+          }
+        };
+      `
+    });
+  });
+
+  await page.goto('/miniapp#tgWebAppStartParam=dashboard');
+
+  await expect(page.getByRole('navigation', { name: 'Transferly navigation' })).toBeVisible({
+    timeout: 10000
+  });
+  await expect(page.getByText('Transferly is temporarily unavailable')).not.toBeVisible();
+  await expect(page.getByText('Unable to reach Transferly. Please check your connection.')).not.toBeVisible();
+  await expect(page.getByText('Guest preview mode')).not.toBeVisible();
+  await expect(page.getByText(/Telegram session needs a retry|Transferly connection needs a retry/)).toHaveCount(1);
+});
+
+test('mini app recovers Telegram auth when WebApp data arrives after app boot', async ({ page }) => {
+  let telegramLoginBody = null;
+
+  await mockTransferlyApi(page, {
+    seedTokens: false,
+    onTelegramMiniAppLogin: (body) => {
+      telegramLoginBody = body;
+    }
+  });
+
+  await page.route('https://telegram.org/js/telegram-web-app.js', async (route) => {
+    await route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        const initData = 'query_id=telegram-delayed&user=%7B%22id%22%3A9002%2C%22first_name%22%3A%22Delayed%22%2C%22last_name%22%3A%22User%22%7D&auth_date=1770000000&hash=test-signature';
+        window.setTimeout(() => {
+          window.Telegram = {
+            WebApp: {
+              version: '7.0',
+              isVersionAtLeast(version) {
+                const [major, minor] = String(version).split('.').map(Number);
+                return major < 7 || (major === 7 && minor <= 0);
+              },
+              initData,
+              initDataUnsafe: {
+                start_param: 'dashboard',
+                user: {
+                  id: 9002,
+                  first_name: 'Delayed',
+                  last_name: 'User',
+                  username: 'delayed_user'
+                }
+              },
+              themeParams: {},
+              ready() {},
+              expand() {},
+              setHeaderColor() {},
+              setBackgroundColor() {},
+              BackButton: {
+                show() {},
+                hide() {},
+                onClick() {},
+                offClick() {}
+              },
+              SettingsButton: {
+                show() {},
+                hide() {},
+                onClick() {},
+                offClick() {}
+              },
+              MainButton: {
+                setText() {},
+                enable() {},
+                show() {},
+                hide() {},
+                onClick() {},
+                offClick() {},
+                hideProgress() {}
+              },
+              HapticFeedback: {
+                impactOccurred() {},
+                notificationOccurred() {}
+              }
+            }
+          };
+        }, 1000);
+      `
+    });
+  });
+
+  await page.goto('/miniapp#tgWebAppStartParam=dashboard');
+
+  await expect.poll(() => Boolean(telegramLoginBody?.initData?.includes('query_id=telegram-delayed'))).toBe(true);
+  expect(telegramLoginBody.startParam).toBe('dashboard');
+  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('transferly_api_token'))).toBe('telegram-user-token');
+  await expect(page.getByText('Telegram session secured').last()).toBeVisible();
+  await expect(page.getByRole('link', { name: /DU Delayed User/ })).toBeVisible();
+});
+
+test('mini app avoids unsupported Telegram methods on older clients', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      pageErrors.push(message.text());
+    }
+  });
+
+  await mockTransferlyApi(page, { seedTokens: false });
+  await page.route('https://telegram.org/js/telegram-web-app.js', async (route) => {
+    await route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        window.Telegram = {
+          WebApp: {
+            version: '6.0',
+            isVersionAtLeast() {
+              return false;
+            },
+            initData: 'query_id=old-client',
+            initDataUnsafe: {
+              user: {
+                id: 9002,
+                first_name: 'Old',
+                username: 'old_client'
+              }
+            },
+            themeParams: {},
+            ready() {},
+            expand() {},
+            setHeaderColor() {
+              throw new Error('setHeaderColor should be version-gated');
+            },
+            setBackgroundColor() {
+              throw new Error('setBackgroundColor should be version-gated');
+            },
+            BackButton: {
+              show() {
+                throw new Error('BackButton show should be version-gated');
+              },
+              hide() {
+                throw new Error('BackButton hide should be version-gated');
+              },
+              onClick() {
+                throw new Error('BackButton onClick should be version-gated');
+              },
+              offClick() {}
+            },
+            SettingsButton: {
+              show() {
+                throw new Error('SettingsButton show should be version-gated');
+              },
+              hide() {},
+              onClick() {},
+              offClick() {}
+            },
+            MainButton: {
+              setText() {},
+              enable() {},
+              show() {},
+              hide() {},
+              onClick() {},
+              offClick() {},
+              hideProgress() {}
+            },
+            HapticFeedback: {
+              impactOccurred() {},
+              notificationOccurred() {}
+            }
+          }
+        };
+      `
+    });
+  });
+
+  await page.goto('/miniapp');
+
+  await expect(page.getByText('Telegram session secured').last()).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole('button', { name: 'Enter fullscreen' })).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
 test('mini app honors Telegram launch hash parameters', async ({ page }) => {
   await primeMiniAppUi(page);
   await mockTransferlyApi(page);
@@ -1034,6 +1857,11 @@ test('mini app exposes Telegram settings and saves local preferences', async ({ 
         window.__telegramSettings = { shown: false, click: null };
         window.Telegram = {
           WebApp: {
+            version: '7.0',
+            isVersionAtLeast(version) {
+              const [major, minor] = String(version).split('.').map(Number);
+              return major < 7 || (major === 7 && minor <= 0);
+            },
             initData: 'query_id=test',
             initDataUnsafe: {
               user: {
@@ -1100,11 +1928,22 @@ test('mini app exposes Telegram settings and saves local preferences', async ({ 
 });
 
 test('mini app receipt studio generates from the native wizard', async ({ page }) => {
+  let generationPayload = null;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/receipt/generate') {
+      generationPayload = request.postDataJSON();
+    }
+  });
+
   await primeMiniAppUi(page);
   await mockTransferlyApi(page);
-  await page.goto('/miniapp/studio');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/miniapp/studio?service=faker-data');
 
-  await expect(page.getByRole('heading', { name: 'Receipt Studio' })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading', { name: 'Receipt Studio' })).toBeVisible();
+  await expect(page.getByText('SANDBOX / TEST', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('TEST DATA ONLY', { exact: true }).first()).toBeVisible();
+  await expect(page.getByText('NOT PROOF OF PAYMENT', { exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: /Continue/i }).click();
 
   await page.getByLabel('Sender name').fill('Ada Lovelace');
@@ -1114,8 +1953,9 @@ test('mini app receipt studio generates from the native wizard', async ({ page }
   await page.getByRole('button', { name: /Continue/i }).click();
 
   await expect(page.getByText('100%')).toBeVisible();
-  await page.getByRole('button', { name: /Generate receipt/i }).click();
-  await expect(page.getByText('Receipt saved to vault')).toBeVisible();
+  await page.getByRole('button', { name: /Generate test data/i }).click();
+  await expect(page.getByText('Sandbox record saved to vault')).toBeVisible();
+  await expect.poll(() => generationPayload?.serviceSlug).toBe('faker-data');
 });
 
 test('mini app receipt vault searches and duplicates a receipt', async ({ page }) => {

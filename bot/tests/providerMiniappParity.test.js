@@ -4,6 +4,7 @@ const { pathToFileURL } = require("node:url");
 const test = require("node:test");
 
 const {
+  PROVIDER_CONTRACT_VERSION,
   buildProviderMiniAppSection,
   listProviderWorkspaces,
 } = require("../utils/providerWorkspaces");
@@ -11,6 +12,11 @@ const {
 async function loadMiniAppProviderManifest() {
   const manifestPath = path.resolve(__dirname, "../../miniapp/src/lib/providerManifests.js");
   return import(pathToFileURL(manifestPath).href);
+}
+
+async function loadMiniAppProviderContract() {
+  const contractPath = path.resolve(__dirname, "../../miniapp/src/lib/providerWorkspaceContract.js");
+  return import(pathToFileURL(contractPath).href);
 }
 
 function laneFromMiniAppSection(section) {
@@ -57,4 +63,34 @@ test("bot provider workspaces link to supported mini app provider lanes", async 
       assert.match(lane.status, /^(live|preview|setup|planned|unavailable)$/);
     }
   }
+});
+
+test("bot provider lanes expose launchable Mini App actions", () => {
+  for (const workspace of listProviderWorkspaces()) {
+    for (const lane of workspace.lanes) {
+      const section = buildProviderMiniAppSection(workspace.slug, lane.id);
+
+      assert.match(section, new RegExp(`^services/${workspace.slug}/[a-z0-9-]+$`));
+      assert.ok(lane.label, `${workspace.slug}:${lane.id} needs a menu label`);
+      assert.ok(lane.summary, `${workspace.slug}:${lane.id} needs guided-flow summary copy`);
+
+      if (lane.botAction) {
+        assert.match(
+          lane.botAction,
+          /^(PP:|PROVIDER_|provider:)/,
+          `${workspace.slug}:${lane.id} bot action should stay routeable by the bot command center`,
+        );
+      }
+    }
+  }
+});
+
+test("bot and mini app provider contracts stay package-local and version aligned", async () => {
+  const miniAppContract = await loadMiniAppProviderContract();
+
+  assert.equal(miniAppContract.PROVIDER_CONTRACT_VERSION, PROVIDER_CONTRACT_VERSION);
+  assert.deepEqual(
+    miniAppContract.PROVIDER_OPERATION_KEYS,
+    ["invoices", "payouts", "balance", "activity"],
+  );
 });

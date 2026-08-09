@@ -68,9 +68,33 @@ test("POST requests with idempotency keys retry once and pass tracing headers", 
   assert.equal(attempts, 2);
   assert.equal(capturedOptions.headers["Idempotency-Key"], "idem-123");
   assert.equal(capturedOptions.headers["x-request-id"], "req-123");
+  assert.equal(capturedOptions.headers["X-Correlation-Id"], "req-123");
   assert.equal(capturedOptions.headers.Authorization, "Bearer admin-token");
   assert.equal("idempotencyKey" in capturedOptions, false);
   assert.equal("requestId" in capturedOptions, false);
+  assert.equal("correlationId" in capturedOptions, false);
+});
+
+test("HTTP client forwards an explicit correlation ID to the API", async (t) => {
+  const originalGet = axios.get;
+  let capturedOptions = null;
+  t.after(() => {
+    axios.get = originalGet;
+  });
+
+  axios.get = async (_url, options) => {
+    capturedOptions = options;
+    return { data: { ok: true }, headers: {} };
+  };
+
+  await httpClient.get(null, "http://localhost:3000/admin/test", {
+    requestId: "req-explicit",
+    correlationId: "flow-explicit",
+  });
+
+  assert.equal(capturedOptions.headers["x-request-id"], "req-explicit");
+  assert.equal(capturedOptions.headers["X-Correlation-Id"], "flow-explicit");
+  assert.equal("correlationId" in capturedOptions, false);
 });
 
 test("GET requests retry transient API failures by default", async (t) => {

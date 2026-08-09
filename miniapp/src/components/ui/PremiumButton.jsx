@@ -13,6 +13,7 @@ export function PremiumButton({
   icon: Icon,
   onClick,
   disabled = false,
+  type = 'button',
   className = '',
   ...props
 }) {
@@ -31,19 +32,27 @@ export function PremiumButton({
 
   return (
     <button
+      type={type}
       onClick={onClick}
       disabled={disabled || isLoading}
+      aria-busy={isLoading ? 'true' : undefined}
+      aria-disabled={disabled || isLoading ? 'true' : undefined}
       className={`
-        inline-flex items-center justify-center gap-2 rounded-full font-bold
-        transition-all duration-300 ease-out
+        miniapp-pressable miniapp-touch-target inline-flex items-center justify-center gap-2 rounded-full font-bold
+        motion-safe:transition motion-safe:duration-300 motion-safe:ease-out
         disabled:opacity-50 disabled:cursor-not-allowed
-        hover:shadow-md-glass active:scale-95
+        hover:shadow-md-glass disabled:active:scale-100
         ${variants[variant]} ${sizes[size]} ${className}
       `}
       {...props}
     >
-      {isLoading && <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />}
-      {Icon && !isLoading && <Icon size={18} />}
+      {isLoading && (
+        <span
+          className="h-4 w-4 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin"
+          aria-hidden="true"
+        />
+      )}
+      {Icon && !isLoading && <Icon size={18} aria-hidden="true" />}
       {children}
     </button>
   );

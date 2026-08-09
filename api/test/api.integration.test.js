@@ -24,8 +24,18 @@ process.env.STRIPE_PAYOUTS_ENABLED = 'true';
 process.env.CRYPTO_COMMERCE_API_KEY = 'crypto-commerce-key';
 process.env.CRYPTO_COMMERCE_WEBHOOK_SECRET = 'crypto-commerce-webhook-secret';
 process.env.CRYPTO_COMMERCE_API_BASE_URL = 'https://api.commerce.coinbase.test';
+process.env.PAYSTACK_SECRET_KEY = 'sk_test_paystack_transferly';
+process.env.PAYSTACK_WEBHOOK_SECRET = 'paystack-webhook-secret-transferly';
+process.env.FLUTTERWAVE_SECRET_KEY = 'FLWSECK_TEST-transferly';
+process.env.FLUTTERWAVE_WEBHOOK_SECRET = 'flw-webhook-secret-transferly';
+process.env.WISE_API_TOKEN = 'wise-api-token-transferly';
+process.env.WISE_PROFILE_ID = '12345678';
+process.env.WISE_WEBHOOK_PUBLIC_KEY = '';
 process.env.TELEGRAM_BOT_TOKEN = '1234567890:test-mini-app-token';
+process.env.TELEGRAM_MINI_APP_URL = 'https://mini.transferly.test';
 process.env.TELEGRAM_MINI_APP_AUTH_EXPIRES_IN_SECONDS = '3600';
+process.env.TRANSFERLY_OWNER_TELEGRAM_USER_IDS = '9001003';
+process.env.TRANSFERLY_ADMIN_TELEGRAM_USER_IDS = '9001004';
 process.env.MAX_SINGLE_PAYOUT = '1000';
 process.env.DAILY_PAYOUT_LIMIT = '5000';
 process.env.MAX_PAYOUTS_PER_HOUR = '5';
@@ -60,22 +70,33 @@ function removeSqliteArtifacts(filePath) {
 removeSqliteArtifacts(sqlitePath);
 
 const { createApp } = require('../app');
+const { dispatchOrderProcessing, dispatchPendingOrders } = require('../jobs/dispatchers');
 const { bootstrapService } = require('../services/bootstrapService');
 const { close, db, initializeDatabase, loadSchemaSql } = require('../db');
 const { auditLogRepository } = require('../repositories/auditLogRepository');
+const { authSessionRepository } = require('../repositories/authSessionRepository');
 const { faqRepository } = require('../repositories/faqRepository');
 const { invoiceRepository } = require('../repositories/invoiceRepository');
 const { invoiceTemplateRepository } = require('../repositories/invoiceTemplateRepository');
+const { orderEventRepository } = require('../repositories/orderEventRepository');
 const { payoutRepository } = require('../repositories/payoutRepository');
 const { paymentOpsIssueRepository } = require('../repositories/paymentOpsIssueRepository');
 const { platformConfigRepository } = require('../repositories/platformConfigRepository');
+const { pointReservationRepository } = require('../repositories/pointReservationRepository');
 const { profileRepository } = require('../repositories/profileRepository');
 const { receiptRepository } = require('../repositories/receiptRepository');
+const { serviceRepository } = require('../repositories/serviceRepository');
+const { serviceTemplateRepository } = require('../repositories/serviceTemplateRepository');
 const { telegramRepository } = require('../repositories/telegramRepository');
 const { testimonialRepository } = require('../repositories/testimonialRepository');
 const { userRepository } = require('../repositories/userRepository');
 const { webhookEventRepository } = require('../repositories/webhookEventRepository');
+const { catalogueService } = require('../services/catalogueService');
 const { opsService } = require('../services/opsService');
+const { orderService } = require('../services/orderService');
+const { pointLedgerService } = require('../services/pointLedgerService');
+const { SANDBOX_REQUIRED_MARKINGS } = require('../constants/serviceCatalogue');
+const { setPointBalance } = require('./helpers/pointLedgerFixtures');
 
 const originalFetch = global.fetch;
 const originalGetQueueOverview = opsService.getQueueOverview;
@@ -215,6 +236,14 @@ function createCoinbaseSignature(payload, headers, secret = process.env.CRYPTO_C
     .update(`${timestamp}.${headerNames}.${headerValues}.${payload}`, 'utf8')
     .digest('hex');
   return `t=${timestamp},h=${headerNames},v1=${signature}`;
+}
+
+function createPaystackSignature(payload, secret = process.env.PAYSTACK_SECRET_KEY) {
+  return crypto.createHmac('sha512', secret).update(payload, 'utf8').digest('hex');
+}
+
+function createFlutterwaveHash(secret = process.env.FLUTTERWAVE_WEBHOOK_SECRET) {
+  return secret;
 }
 
 function installFetchStub() {
@@ -857,19 +886,9 @@ function assertReceiptArtifactsInclude(result, expectedText) {
   assert.ok(pdf.includes(expectedText), `Expected PDF receipt artifact to include "${expectedText}"`);
 }
 
-function assertReceiptLayout(result, providerName, category) {
-  const notice = `Transferly generated record. Not an official ${providerName} receipt.`;
-
-  assert.equal(result.receipt.data.layout.provider_name, providerName);
-  assert.equal(result.receipt.data.layout.category, category);
-  assert.equal(result.receipt.data.layout.notice, notice);
-  assertReceiptArtifactsInclude(result, providerName);
-  assertReceiptArtifactsInclude(result, category);
-  assertReceiptArtifactsInclude(result, notice);
-}
-
 async function resetDatabase() {
   await db.exec(`
+    DELETE FROM auth_sessions;
     DELETE FROM telegram_command_logs;
     DELETE FROM telegram_accounts;
     DELETE FROM risk_flags;
@@ -878,6 +897,9 @@ async function resetDatabase() {
     DELETE FROM email_dispatches;
     DELETE FROM referral_events;
     DELETE FROM top_up_orders;
+    DELETE FROM order_events;
+    DELETE FROM orders;
+    DELETE FROM point_reservations;
     DELETE FROM points_transactions;
     DELETE FROM receipts;
     DELETE FROM payouts;
@@ -898,6 +920,7 @@ before(async () => {
   installFetchStub();
   await initializeDatabase();
   await db.exec(loadSchemaSql());
+  await catalogueService.seedDefaultCatalogue(db);
 
   app = createApp();
 });
@@ -936,32 +959,32 @@ after(async () => {
 });
 
 describe('API integration flows', () => {
-  test('user routes require bearer auth when USER_API_TOKENS are configured', async () => {
-    const payload = JSON.stringify({
-      userId: 'demo-user',
-      recipientEmail: 'buyer@example.com',
-      currency: 'USD',
-      description: 'Consulting retainer',
-      items: [
-        {
-          name: 'Consulting',
-          description: 'April retainer',
-          quantity: 1,
-          unitAmount: 125
-        }
-      ]
-    });
+  test('every private user route group requires bearer authentication', async () => {
+    const privateRequests = [
+      { method: 'POST', url: '/api/invoices' },
+      { method: 'GET', url: '/api/payouts' },
+      { method: 'GET', url: '/api/providers' },
+      { method: 'POST', url: '/api/receipt/generate' },
+      { method: 'POST', url: '/api/email/send' },
+      { method: 'POST', url: '/api/referral' },
+      { method: 'GET', url: '/api/user/demo-user/points' },
+      { method: 'GET', url: '/api/services' },
+      { method: 'GET', url: '/api/orders' },
+      { method: 'GET', url: '/api/assets' },
+      { method: 'GET', url: '/api/me' }
+    ];
 
-    const response = await injectRequest(app, {
-      method: 'POST',
-      url: '/api/invoices',
-      headers: jsonHeaders(payload),
-      body: payload
-    });
+    for (const request of privateRequests) {
+      const payload = request.method === 'POST' ? '{}' : undefined;
+      const response = await injectRequest(app, {
+        ...request,
+        headers: payload ? jsonHeaders(payload) : undefined,
+        body: payload
+      });
 
-    assert.equal(response.status, 401);
-    const body = response.json();
-    assert.equal(body.code, 'USER_AUTH_REQUIRED');
+      assert.equal(response.status, 401, `${request.method} ${request.url}`);
+      assert.equal(response.json().code, 'USER_AUTH_REQUIRED', `${request.method} ${request.url}`);
+    }
   });
 
   test('GET /api/bootstrap exposes public platform, FAQ, and testimonial content', async () => {
@@ -977,6 +1000,93 @@ describe('API integration flows', () => {
     assert.ok(Array.isArray(body.testimonials));
   });
 
+  test('GET /api/health exposes Mini App connectivity checks', async () => {
+    const response = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/health',
+      headers: {
+        origin: 'https://mini.transferly.test'
+      }
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['access-control-allow-origin'], 'https://mini.transferly.test');
+    const body = response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.status, 'healthy');
+    assert.equal(body.checks.telegramMiniAppUrl, true);
+    assert.equal(body.checks.telegramMiniAppAuth, true);
+    assert.ok(body.checks.corsOrigins >= 1);
+  });
+
+  test('GET /api/health/client exposes client-safe runtime diagnostics', async () => {
+    const response = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/health/client',
+      headers: {
+        origin: 'https://mini.transferly.test'
+      }
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['access-control-allow-origin'], 'https://mini.transferly.test');
+
+    const body = response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.contractVersion, '2026-07-client-health-v1');
+    assert.equal(body.api.available, true);
+    assert.equal(body.auth.telegramMiniApp.enabled, true);
+    assert.equal(body.auth.telegramMiniApp.launchUrlConfigured, true);
+    assert.equal(typeof body.cors.allowedOriginCount, 'number');
+    assert.equal(body.featureFlags.providerWorkspace, true);
+    assert.ok(Array.isArray(body.nextActions));
+    assert.ok(body.requestId);
+  });
+
+  test('GET /api/v1 health endpoints mirror the unversioned API health contract', async () => {
+    const healthResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/v1/health',
+      headers: {
+        origin: 'https://mini.transferly.test'
+      }
+    });
+
+    assert.equal(healthResponse.status, 200);
+    assert.equal(healthResponse.headers['access-control-allow-origin'], 'https://mini.transferly.test');
+    const healthBody = healthResponse.json();
+    assert.equal(healthBody.ok, true);
+    assert.equal(healthBody.status, 'healthy');
+    assert.equal(healthBody.checks.telegramMiniAppUrl, true);
+    assert.equal(healthBody.checks.telegramMiniAppAuth, true);
+
+    const clientHealthResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/v1/health/client',
+      headers: {
+        origin: 'https://mini.transferly.test'
+      }
+    });
+
+    assert.equal(clientHealthResponse.status, 200);
+    assert.equal(clientHealthResponse.headers['access-control-allow-origin'], 'https://mini.transferly.test');
+    const clientBody = clientHealthResponse.json();
+    assert.equal(clientBody.ok, true);
+    assert.equal(clientBody.contractVersion, '2026-07-client-health-v1');
+    assert.equal(clientBody.api.available, true);
+    assert.ok(clientBody.requestId);
+  });
+
+  test('GET /api/v1/me preserves user authentication requirements', async () => {
+    const response = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/v1/me'
+    });
+
+    assert.equal(response.status, 401);
+    assert.equal(response.json().code, 'USER_AUTH_REQUIRED');
+  });
+
   test('GET /api/me requires a user identity and returns the current user snapshot', async () => {
     const unauthorizedResponse = await injectRequest(app, {
       method: 'GET',
@@ -987,6 +1097,7 @@ describe('API integration flows', () => {
     assert.equal(unauthorizedResponse.json().code, 'USER_AUTH_REQUIRED');
 
     const receiptPayload = JSON.stringify({
+      serviceSlug: 'faker-data',
       type: 'bank',
       title: 'My first receipt',
       details: {
@@ -1069,9 +1180,83 @@ describe('API integration flows', () => {
   });
 
   test('GET /api/services/:slug/command-center requires user auth and returns service lane metrics', async () => {
+    const servicesUnauthorizedResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/services'
+    });
+
+    assert.equal(servicesUnauthorizedResponse.status, 401);
+    assert.equal(servicesUnauthorizedResponse.json().code, 'USER_AUTH_REQUIRED');
+
+    const servicesResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/services',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(servicesResponse.status, 200);
+    const servicesBody = servicesResponse.json();
+    assert.ok(servicesBody.services.length > 0);
+    assert.ok(servicesBody.services.every((service) => ['active', 'sandbox'].includes(service.status)));
+    assert.ok(
+      servicesBody.services.some(
+        (service) => service.slug === 'transaction-record' && service.payment_provider === false
+      )
+    );
+    assert.ok(servicesBody.services.some((service) => service.slug === 'paypal' && service.payment_provider === true));
+    assert.equal(servicesBody.services.some((service) => service.slug === 'opay'), false);
+    assert.equal(servicesBody.services.some((service) => service.slug === 'palmpay'), false);
+
+    const serviceResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/services/transaction-record',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(serviceResponse.status, 200);
+    assert.equal(serviceResponse.json().service.slug, 'transaction-record');
+    assert.equal(serviceResponse.json().service.receipt_type, 'transaction-record');
+
+    const templatesResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/services/transaction-record/templates',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(templatesResponse.status, 200);
+    assert.equal(templatesResponse.json().service.slug, 'transaction-record');
+    assert.deepEqual(templatesResponse.json().templates, []);
+
+    const unavailableResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/services/palmpay',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(unavailableResponse.status, 404);
+    assert.equal(unavailableResponse.json().code, 'SERVICE_NOT_FOUND');
+
+    const unsafeServiceResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/services/opay',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(unsafeServiceResponse.status, 404);
+    assert.equal(unsafeServiceResponse.json().code, 'SERVICE_NOT_FOUND');
+
+    const unsafeCommandCenterResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/services/opay/command-center',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(unsafeCommandCenterResponse.status, 404);
+    assert.equal(unsafeCommandCenterResponse.json().code, 'SERVICE_NOT_FOUND');
+
     const unauthorizedResponse = await injectRequest(app, {
       method: 'GET',
-      url: '/api/services/opay/command-center'
+      url: '/api/services/transaction-record/command-center'
     });
 
     assert.equal(unauthorizedResponse.status, 401);
@@ -1079,11 +1264,11 @@ describe('API integration flows', () => {
 
     await receiptRepository.create({
       userId: 'demo-user',
-      type: 'bank',
+      type: 'transaction-record',
       status: 'generated',
-      title: 'Opay wallet record',
-      summary: { text: 'Opay wallet record ready' },
-      data: { details: { service: 'opay', amount: '100.00' } },
+      title: 'Verified transaction record',
+      summary: { text: 'Verified transaction record ready' },
+      data: { details: { service: 'transaction-record', amount: '100.00' } },
       pdfBase64: '',
       imageDataUrl: 'data:image/png;base64,test',
       costPoints: 10
@@ -1103,39 +1288,40 @@ describe('API integration flows', () => {
 
     const response = await injectRequest(app, {
       method: 'GET',
-      url: '/api/services/opay/command-center',
+      url: '/api/services/transaction-record/command-center',
       headers: bearerHeaders(userTokens.demoUser)
     });
 
     assert.equal(response.status, 200);
     const body = response.json();
-    assert.equal(body.service.slug, 'opay');
+    assert.equal(body.service.slug, 'transaction-record');
     assert.equal(body.service.payment_provider, false);
     assert.equal(body.activity.service_receipt_count, 1);
     assert.equal(body.activity.compatible_receipt_count, 1);
     assert.equal(body.wallet.available_balance_cents, 250000);
     assert.ok(body.command_center.live_metrics.some((metric) => metric.id === 'wallet'));
-    const walletLane = body.command_center.lanes.find((lane) => lane.id === 'wallet-record');
-    assert.ok(walletLane);
-    assert.ok(walletLane.live_metrics.length >= 1);
+    const receiptVaultLane = body.command_center.lanes.find((lane) => lane.id === 'receipt-vault');
+    assert.ok(receiptVaultLane);
+    assert.ok(receiptVaultLane.live_metrics.length >= 1);
 
     const laneResponse = await injectRequest(app, {
       method: 'GET',
-      url: '/api/services/opay/lanes/wallet-record',
+      url: '/api/services/transaction-record/lanes/receipt-vault',
       headers: bearerHeaders(userTokens.demoUser)
     });
 
     assert.equal(laneResponse.status, 200);
     const laneBody = laneResponse.json();
-    assert.equal(laneBody.service.slug, 'opay');
-    assert.equal(laneBody.lane.id, 'wallet-record');
-    assert.equal(laneBody.action.kind, 'generate');
-    assert.equal(laneBody.action.route, '/dashboard/generate?type=bank&service=opay');
-    assert.equal(laneBody.prefill.receipt_type, 'bank');
-    assert.equal(laneBody.prefill.service_slug, 'opay');
-    assert.ok(laneBody.readiness.some((check) => check.id === 'points' && check.status === 'ready'));
+    assert.equal(laneBody.service.slug, 'transaction-record');
+    assert.equal(laneBody.lane.id, 'receipt-vault');
+    assert.equal(laneBody.action.kind, 'vault');
+    assert.equal(laneBody.action.route, '/miniapp/vault');
+    assert.equal(laneBody.prefill, null);
+    assert.ok(
+      laneBody.readiness.some((check) => check.id === 'service-availability' && check.status === 'ready')
+    );
     assert.equal(laneBody.activity.service_receipt_count, 1);
-    assert.equal(laneBody.activity.recent_receipts[0].title, 'Opay wallet record');
+    assert.equal(laneBody.activity.recent_receipts[0].title, 'Verified transaction record');
     assert.ok(Number(laneBody.support_context.points_available) > 0);
 
     const actionPayload = JSON.stringify({
@@ -1145,7 +1331,7 @@ describe('API integration flows', () => {
     });
     const actionResponse = await injectRequest(app, {
       method: 'POST',
-      url: '/api/services/opay/lanes/wallet-record/actions',
+      url: '/api/services/transaction-record/lanes/receipt-vault/actions',
       headers: jsonHeaders(actionPayload, bearerHeaders(userTokens.demoUser)),
       body: actionPayload
     });
@@ -1153,16 +1339,19 @@ describe('API integration flows', () => {
     assert.equal(actionResponse.status, 201);
     const actionBody = actionResponse.json();
     assert.equal(actionBody.action_intent.status, 'recorded');
-    assert.equal(actionBody.action_intent.service_slug, 'opay');
-    assert.equal(actionBody.action_intent.lane_id, 'wallet-record');
+    assert.equal(actionBody.action_intent.service_slug, 'transaction-record');
+    assert.equal(actionBody.action_intent.lane_id, 'receipt-vault');
     assert.equal(actionBody.action_intent.intent, 'launch');
     assert.equal(actionBody.action_intent.source, 'miniapp');
-    assert.equal(actionBody.action_intent.action.kind, 'generate');
-    assert.equal(actionBody.action_intent.action.route, '/dashboard/generate?type=bank&service=opay');
-    assert.equal(actionBody.action_intent.prefill.service_slug, 'opay');
+    assert.equal(actionBody.action_intent.action.kind, 'vault');
+    assert.equal(actionBody.action_intent.action.route, '/miniapp/vault');
+    assert.equal(actionBody.action_intent.prefill, null);
     assert.equal(actionBody.action_intent.audit.entity_type, 'service_lane');
 
-    const auditEntries = await auditLogRepository.findManyForEntity('service_lane', 'opay:wallet-record');
+    const auditEntries = await auditLogRepository.findManyForEntity(
+      'service_lane',
+      'transaction-record:receipt-vault'
+    );
     assert.ok(
       auditEntries.some(
         (entry) =>
@@ -1176,7 +1365,7 @@ describe('API integration flows', () => {
 
     const missingLaneResponse = await injectRequest(app, {
       method: 'GET',
-      url: '/api/services/opay/lanes/not-real',
+      url: '/api/services/transaction-record/lanes/not-real',
       headers: bearerHeaders(userTokens.demoUser)
     });
 
@@ -1191,6 +1380,999 @@ describe('API integration flows', () => {
 
     assert.equal(missingResponse.status, 404);
     assert.equal(missingResponse.json().code, 'SERVICE_NOT_FOUND');
+
+    const profileBeforeCorruption = await profileRepository.findByUserId('demo-user');
+    await db.run('UPDATE profiles SET points = ? WHERE user_id = ?', [profileBeforeCorruption.points - 1, 'demo-user']);
+
+    try {
+      const outOfBalanceResponse = await injectRequest(app, {
+        method: 'GET',
+        url: '/api/services/transaction-record/command-center',
+        headers: bearerHeaders(userTokens.demoUser)
+      });
+
+      assert.equal(outOfBalanceResponse.status, 409);
+      assert.equal(outOfBalanceResponse.json().code, 'POINT_LEDGER_OUT_OF_BALANCE');
+    } finally {
+      await db.run('UPDATE profiles SET points = ? WHERE user_id = ?', [profileBeforeCorruption.points, 'demo-user']);
+    }
+  });
+
+  test('order endpoints preflight, create idempotent queued orders, and cancel reservations', async () => {
+    const unauthorizedPayload = JSON.stringify({});
+    const unauthorizedResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(unauthorizedPayload),
+      body: unauthorizedPayload
+    });
+
+    assert.equal(unauthorizedResponse.status, 401);
+    assert.equal(unauthorizedResponse.json().code, 'USER_AUTH_REQUIRED');
+
+    const unsafePreflightPayload = JSON.stringify({ serviceSlug: 'opay', input: {} });
+    const unsafePreflightResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(unsafePreflightPayload, bearerHeaders(userTokens.demoUser)),
+      body: unsafePreflightPayload
+    });
+
+    assert.equal(unsafePreflightResponse.status, 404);
+    assert.equal(unsafePreflightResponse.json().code, 'SERVICE_NOT_FOUND');
+
+    await setPointBalance('demo-user', 100);
+
+    const service = await serviceRepository.findAvailableBySlug('transaction-record');
+    const template = await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-standard',
+      title: 'Standard Transaction Record Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 25
+    });
+
+    const preflightPayload = JSON.stringify({
+      serviceSlug: 'transaction-record',
+      templateId: 'order-standard',
+      input: {
+        reference: 'OPAY-ORDER-001'
+      }
+    });
+    const preflightResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(preflightPayload, bearerHeaders(userTokens.demoUser)),
+      body: preflightPayload
+    });
+
+    assert.equal(preflightResponse.status, 200);
+    const preflightBody = preflightResponse.json();
+    assert.equal(preflightBody.ready, true);
+    assert.equal(preflightBody.status, 'preflight');
+    assert.equal(preflightBody.point_cost, 25);
+    assert.equal(preflightBody.available_points, 100);
+    assert.equal(preflightBody.service.slug, 'transaction-record');
+    assert.equal(preflightBody.template.template_key, 'order-standard');
+    assert.ok(preflightBody.idempotency_key.startsWith('order:'));
+
+    const createPayload = JSON.stringify({
+      serviceSlug: 'transaction-record',
+      templateId: template.templateKey,
+      input: {
+        reference: 'OPAY-ORDER-001'
+      },
+      preflightAccepted: true
+    });
+    const createResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        createPayload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-integration-001'
+        })
+      ),
+      body: createPayload
+    });
+
+    assert.equal(createResponse.status, 201);
+    const createBody = createResponse.json();
+    assert.equal(createBody.idempotent, false);
+    assert.equal(createBody.order.status, 'queued');
+    assert.equal(createBody.order.queue_status, 'dispatch_pending');
+    assert.equal(createBody.order.point_cost, 25);
+    assert.ok(createBody.order.point_reservation_id);
+
+    const profileAfterCreate = await profileRepository.findByUserId('demo-user');
+    assert.equal(profileAfterCreate.points, 75);
+
+    const reservation = await pointReservationRepository.findById(createBody.order.point_reservation_id);
+    assert.equal(reservation.status, 'RESERVED');
+    assert.equal(reservation.referenceType, 'ORDER');
+    assert.equal(reservation.referenceId, createBody.order.id);
+
+    let reservationEntries = await db.all(
+      'SELECT * FROM points_transactions WHERE reference_type = ? AND reference_id = ? ORDER BY created_at ASC',
+      ['ORDER', createBody.order.id]
+    );
+    assert.equal(reservationEntries.length, 1);
+    assert.equal(reservationEntries[0].type, 'POINT_RESERVATION_HOLD');
+    assert.equal(reservationEntries[0].amount, -25);
+    assert.equal(
+      reservationEntries[0].entry_key,
+      `point-reservation:${createBody.order.point_reservation_id}:hold`
+    );
+
+    const repeatResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        createPayload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-integration-001'
+        })
+      ),
+      body: createPayload
+    });
+
+    assert.equal(repeatResponse.status, 200);
+    assert.equal(repeatResponse.json().idempotent, true);
+    assert.equal(repeatResponse.json().order.id, createBody.order.id);
+
+    let idempotencyRecord = await db.get(
+      `
+        SELECT *
+        FROM idempotency_records
+        WHERE user_id = ? AND operation = ? AND idempotency_key = ?
+      `,
+      ['demo-user', 'orders.create', 'order-integration-001']
+    );
+    assert.match(idempotencyRecord.request_hash, /^[a-f0-9]{64}$/);
+    assert.equal(idempotencyRecord.response_status, 201);
+    assert.equal(JSON.parse(idempotencyRecord.response_payload).order.id, createBody.order.id);
+
+    const changedCreatePayload = JSON.stringify({
+      serviceSlug: 'transaction-record',
+      templateId: template.templateKey,
+      input: {
+        reference: 'OPAY-ORDER-CHANGED'
+      },
+      preflightAccepted: true
+    });
+    const changedReplayResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        changedCreatePayload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-integration-001'
+        })
+      ),
+      body: changedCreatePayload
+    });
+
+    assert.equal(changedReplayResponse.status, 409);
+    assert.equal(changedReplayResponse.json().code, 'IDEMPOTENCY_KEY_REUSED');
+
+    const crossOwnerReplayResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        createPayload,
+        bearerHeaders(userTokens.secondaryUser, {
+          'idempotency-key': 'order-integration-001'
+        })
+      ),
+      body: createPayload
+    });
+
+    assert.equal(crossOwnerReplayResponse.status, 409);
+    assert.equal(crossOwnerReplayResponse.json().code, 'IDEMPOTENCY_KEY_CONFLICT');
+
+    await db.run(
+      'DELETE FROM idempotency_records WHERE user_id = ? AND operation = ? AND idempotency_key = ?',
+      ['demo-user', 'orders.create', 'order-integration-001']
+    );
+
+    const legacyReplayResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        createPayload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-integration-001'
+        })
+      ),
+      body: createPayload
+    });
+
+    assert.equal(legacyReplayResponse.status, 200);
+    assert.equal(legacyReplayResponse.json().idempotent, true);
+    assert.equal(legacyReplayResponse.json().order.id, createBody.order.id);
+
+    idempotencyRecord = await db.get(
+      `
+        SELECT *
+        FROM idempotency_records
+        WHERE user_id = ? AND operation = ? AND idempotency_key = ?
+      `,
+      ['demo-user', 'orders.create', 'order-integration-001']
+    );
+    assert.match(idempotencyRecord.request_hash, /^[a-f0-9]{64}$/);
+    assert.equal(idempotencyRecord.response_status, 200);
+    assert.equal(JSON.parse(idempotencyRecord.response_payload).order.id, createBody.order.id);
+
+    const profileAfterReplays = await profileRepository.findByUserId('demo-user');
+    assert.equal(profileAfterReplays.points, 75);
+
+    reservationEntries = await db.all(
+      'SELECT * FROM points_transactions WHERE reference_type = ? AND reference_id = ?',
+      ['ORDER', createBody.order.id]
+    );
+    assert.equal(reservationEntries.length, 1);
+
+    const orderRows = await db.all('SELECT id FROM orders WHERE idempotency_key = ?', ['order-integration-001']);
+    assert.equal(orderRows.length, 1);
+
+    const listResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/orders?status=queued',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(listResponse.status, 200);
+    assert.ok(listResponse.json().orders.some((order) => order.id === createBody.order.id));
+
+    const detailResponse = await injectRequest(app, {
+      method: 'GET',
+      url: `/api/orders/${createBody.order.id}`,
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+
+    assert.equal(detailResponse.status, 200);
+    const detailBody = detailResponse.json();
+    assert.equal(detailBody.order.id, createBody.order.id);
+    assert.ok(detailBody.events.some((event) => event.next_status === 'queued'));
+
+    const persistedEvents = await orderEventRepository.findManyByOrderId(createBody.order.id);
+    assert.ok(persistedEvents.length >= 4);
+
+    const cancelPayload = JSON.stringify({
+      reason: 'user changed scope'
+    });
+    const cancelResponse = await injectRequest(app, {
+      method: 'POST',
+      url: `/api/orders/${createBody.order.id}/cancel`,
+      headers: jsonHeaders(cancelPayload, bearerHeaders(userTokens.demoUser)),
+      body: cancelPayload
+    });
+
+    assert.equal(cancelResponse.status, 200);
+    assert.equal(cancelResponse.json().order.status, 'cancelled');
+    assert.equal(cancelResponse.json().order.queue_status, 'unavailable');
+
+    const profileAfterCancel = await profileRepository.findByUserId('demo-user');
+    assert.equal(profileAfterCancel.points, 100);
+
+    const releasedReservation = await pointReservationRepository.findById(createBody.order.point_reservation_id);
+    assert.equal(releasedReservation.status, 'RELEASED');
+
+    reservationEntries = await db.all(
+      'SELECT * FROM points_transactions WHERE reference_type = ? AND reference_id = ? ORDER BY created_at ASC',
+      ['ORDER', createBody.order.id]
+    );
+    assert.equal(reservationEntries.length, 2);
+    assert.deepEqual(reservationEntries.map((entry) => entry.amount), [-25, 25]);
+    assert.equal(reservationEntries[1].type, 'POINT_RESERVATION_RELEASE');
+    assert.equal(
+      reservationEntries[1].entry_key,
+      `point-reservation:${createBody.order.point_reservation_id}:release`
+    );
+  });
+
+  test('order endpoints enforce catalogue access and service/template input schemas', async () => {
+    const restrictedService = await serviceRepository.upsert({
+      slug: 'admin-order-schema',
+      title: 'Admin Order Schema',
+      category: 'testing',
+      pointPrice: 0,
+      status: 'active',
+      inputSchema: {
+        type: 'object',
+        maxProperties: 0
+      },
+      permissions: ['role:ADMIN']
+    });
+
+    const restrictedPayload = JSON.stringify({
+      serviceSlug: restrictedService.slug,
+      input: {}
+    });
+    const userRestrictedResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(restrictedPayload, bearerHeaders(userTokens.demoUser)),
+      body: restrictedPayload
+    });
+    assert.equal(userRestrictedResponse.status, 404);
+    assert.equal(userRestrictedResponse.json().code, 'SERVICE_NOT_FOUND');
+
+    const adminRestrictedResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(restrictedPayload, bearerHeaders(adminToken)),
+      body: restrictedPayload
+    });
+    assert.equal(adminRestrictedResponse.status, 200);
+    assert.equal(adminRestrictedResponse.json().ready, true);
+
+    const schemaService = await serviceRepository.upsert({
+      slug: 'validated-order-schema',
+      title: 'Validated Order Schema',
+      category: 'testing',
+      pointPrice: 0,
+      status: 'active',
+      inputSchema: {
+        type: 'object',
+        required: ['reference'],
+        properties: {
+          reference: { type: 'string', minLength: 3 }
+        }
+      },
+      permissions: ['authenticated']
+    });
+    await serviceTemplateRepository.upsert({
+      serviceId: schemaService.id,
+      templateKey: 'validated-template',
+      title: 'Validated Template',
+      status: 'active',
+      costPoints: 0,
+      inputSchema: {
+        type: 'object',
+        required: ['amount', 'recipient'],
+        properties: {
+          amount: { type: 'integer', minimum: 1 },
+          recipient: { type: 'string', format: 'email' }
+        }
+      }
+    });
+
+    const missingServiceFieldPayload = JSON.stringify({
+      serviceSlug: schemaService.slug,
+      templateId: 'validated-template',
+      input: {
+        amount: 10,
+        recipient: 'finance@example.test'
+      }
+    });
+    const missingServiceFieldResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(missingServiceFieldPayload, bearerHeaders(userTokens.demoUser)),
+      body: missingServiceFieldPayload
+    });
+    assert.equal(missingServiceFieldResponse.status, 422);
+    assert.equal(missingServiceFieldResponse.json().code, 'ORDER_INPUT_INVALID');
+    assert.equal(missingServiceFieldResponse.json().details.issues[0].schema_scope, 'service');
+    assert.equal(missingServiceFieldResponse.json().details.issues[0].path, '/reference');
+
+    const invalidTemplatePayload = JSON.stringify({
+      serviceSlug: schemaService.slug,
+      templateId: 'validated-template',
+      input: {
+        reference: 'ORDER-VALIDATION-001',
+        amount: 0,
+        recipient: 'not-an-email'
+      }
+    });
+    const invalidTemplateResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        invalidTemplatePayload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-schema-invalid-001'
+        })
+      ),
+      body: invalidTemplatePayload
+    });
+    assert.equal(invalidTemplateResponse.status, 422);
+    assert.equal(invalidTemplateResponse.json().code, 'ORDER_INPUT_INVALID');
+    assert.ok(
+      invalidTemplateResponse.json().details.issues.every(
+        (issue) => issue.schema_scope === 'template'
+      )
+    );
+    assert.equal(
+      JSON.stringify(invalidTemplateResponse.json().details).includes('not-an-email'),
+      false
+    );
+    const rejectedOrder = await db.get(
+      'SELECT id FROM orders WHERE idempotency_key = ?',
+      ['order-schema-invalid-001']
+    );
+    assert.equal(rejectedOrder, null);
+
+    const validPayload = JSON.stringify({
+      serviceSlug: schemaService.slug,
+      templateId: 'validated-template',
+      input: {
+        reference: 'ORDER-VALIDATION-002',
+        amount: 10,
+        recipient: 'finance@example.test'
+      }
+    });
+    const validPreflightResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(validPayload, bearerHeaders(userTokens.demoUser)),
+      body: validPayload
+    });
+    assert.equal(validPreflightResponse.status, 200);
+    assert.equal(validPreflightResponse.json().ready, true);
+
+    const validCreateResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        validPayload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-schema-valid-001'
+        })
+      ),
+      body: validPayload
+    });
+    assert.equal(validCreateResponse.status, 201);
+    assert.deepEqual(validCreateResponse.json().order.input, {
+      reference: 'ORDER-VALIDATION-002',
+      amount: 10,
+      recipient: 'finance@example.test'
+    });
+  });
+
+  test('order endpoints report insufficient points without creating an order', async () => {
+    await setPointBalance('demo-user', 1);
+
+    const service = await serviceRepository.findAvailableBySlug('transaction-record');
+    await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-expensive',
+      title: 'Expensive Transaction Record Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 25
+    });
+
+    const payload = JSON.stringify({
+      serviceSlug: 'transaction-record',
+      templateId: 'order-expensive',
+      input: {
+        reference: 'OPAY-ORDER-002'
+      }
+    });
+    const preflightResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders/preflight',
+      headers: jsonHeaders(payload, bearerHeaders(userTokens.demoUser)),
+      body: payload
+    });
+
+    assert.equal(preflightResponse.status, 200);
+    assert.equal(preflightResponse.json().ready, false);
+    assert.equal(preflightResponse.json().status, 'insufficient_points');
+    assert.equal(preflightResponse.json().requirements.points_shortfall, 24);
+
+    const createResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        payload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-insufficient-001'
+        })
+      ),
+      body: payload
+    });
+
+    assert.equal(createResponse.status, 400);
+    assert.equal(createResponse.json().code, 'INSUFFICIENT_POINTS');
+
+    const persistedOrder = await db.get('SELECT id FROM orders WHERE idempotency_key = ?', ['order-insufficient-001']);
+    assert.equal(persistedOrder, null);
+  });
+
+  test('order dispatcher processes queued orders through the worker state machine', async () => {
+    await setPointBalance('demo-user', 100);
+
+    const service = await serviceRepository.findAvailableBySlug('transaction-record');
+    const template = await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-worker-standard',
+      title: 'Worker Transaction Record Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 10
+    });
+
+    const payload = JSON.stringify({
+      serviceSlug: 'transaction-record',
+      templateId: template.templateKey,
+      input: {
+        reference: 'OPAY-WORKER-001'
+      },
+      preflightAccepted: true
+    });
+    const createResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        payload,
+        bearerHeaders(userTokens.demoUser, {
+          'idempotency-key': 'order-worker-001'
+        })
+      ),
+      body: payload
+    });
+
+    assert.equal(createResponse.status, 201);
+    const createdOrder = createResponse.json().order;
+    assert.equal(createdOrder.status, 'queued');
+    assert.equal(createdOrder.queue_status, 'dispatch_pending');
+
+    const dispatchResult = await dispatchOrderProcessing(createdOrder.id);
+
+    assert.equal(dispatchResult.order.id, createdOrder.id);
+    assert.equal(dispatchResult.order.status, 'manual_review');
+    assert.equal(dispatchResult.order.queue_status, 'unavailable');
+    assert.equal(dispatchResult.order.attempt_count, 1);
+    assert.equal(dispatchResult.order.failure_code, 'ORDER_HANDLER_UNAVAILABLE');
+    assert.equal(dispatchResult.order.output.handled, false);
+
+    const events = await orderEventRepository.findManyByOrderId(createdOrder.id);
+    assert.ok(events.some((event) => event.next_status === 'processing'));
+    assert.ok(events.some((event) => event.next_status === 'manual_review'));
+
+    const reservation = await pointReservationRepository.findById(createdOrder.point_reservation_id);
+    assert.equal(reservation.status, 'RESERVED');
+  });
+
+  test('completed order processing commits reserved points exactly once', async () => {
+    await setPointBalance('demo-user', 100);
+
+    const service = await serviceRepository.findAvailableBySlug('transaction-record');
+    const template = await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-completion',
+      title: 'Completion Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 20
+    });
+    const payload = JSON.stringify({
+      serviceSlug: 'transaction-record',
+      templateId: template.templateKey,
+      input: { reference: 'OPAY-COMPLETE-001' },
+      preflightAccepted: true
+    });
+    const createResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        payload,
+        bearerHeaders(userTokens.demoUser, { 'idempotency-key': 'order-completion-001' })
+      ),
+      body: payload
+    });
+    const createdOrder = createResponse.json().order;
+
+    const result = await orderService.processQueuedOrder({
+      orderId: createdOrder.id,
+      jobId: 'test-order-completion',
+      executor: async () => ({
+        status: 'completed',
+        output: { asset_id: 'asset-complete-001' },
+        reason: 'asset_generated'
+      })
+    });
+
+    assert.equal(result.order.status, 'completed');
+    assert.equal(result.order.attempt_count, 1);
+    assert.equal(result.order.output.asset_id, 'asset-complete-001');
+    assert.ok(result.order.completed_at);
+
+    const profile = await profileRepository.findByUserId('demo-user');
+    assert.equal(profile.points, 80);
+
+    const reservation = await pointReservationRepository.findById(createdOrder.point_reservation_id);
+    assert.equal(reservation.status, 'COMMITTED');
+    assert.ok(reservation.committedAt);
+
+    let executorCalled = false;
+    const repeated = await orderService.processQueuedOrder({
+      orderId: createdOrder.id,
+      executor: async () => {
+        executorCalled = true;
+        throw new Error('terminal orders must not execute again');
+      }
+    });
+    assert.equal(repeated.skipped, true);
+    assert.equal(executorCalled, false);
+
+    const pointEntries = await db.all(
+      'SELECT type, amount FROM points_transactions WHERE reference_type = ? AND reference_id = ?',
+      ['ORDER', createdOrder.id]
+    );
+    assert.equal(pointEntries.length, 2);
+    assert.deepEqual(
+      new Map(pointEntries.map((entry) => [entry.type, entry.amount])),
+      new Map([
+        ['POINT_RESERVATION_HOLD', -20],
+        ['POINT_RESERVATION_COMMIT', 0]
+      ])
+    );
+  });
+
+  test('failed order processing releases points and retry commits a fresh reservation', async () => {
+    await setPointBalance('demo-user', 100);
+
+    const service = await serviceRepository.findAvailableBySlug('transaction-record');
+    const template = await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-failure-retry',
+      title: 'Failure Retry Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 30
+    });
+    const payload = JSON.stringify({
+      serviceSlug: 'transaction-record',
+      templateId: template.templateKey,
+      input: { reference: 'OPAY-FAIL-RETRY-001' },
+      preflightAccepted: true
+    });
+    const createResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/orders',
+      headers: jsonHeaders(
+        payload,
+        bearerHeaders(userTokens.demoUser, { 'idempotency-key': 'order-failure-retry-001' })
+      ),
+      body: payload
+    });
+    const createdOrder = createResponse.json().order;
+
+    const failed = await orderService.processQueuedOrder({
+      orderId: createdOrder.id,
+      jobId: 'test-order-failure',
+      executor: async () => ({
+        status: 'failed',
+        failureCode: 'GENERATION_REJECTED',
+        failureMessage: 'Generation input was rejected.',
+        reason: 'generation_rejected'
+      })
+    });
+    assert.equal(failed.order.status, 'failed');
+    assert.equal(failed.order.attempt_count, 1);
+    assert.equal(failed.order.failure_code, 'GENERATION_REJECTED');
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 100);
+    assert.equal(
+      (await pointReservationRepository.findById(createdOrder.point_reservation_id)).status,
+      'RELEASED'
+    );
+
+    const retryPayload = JSON.stringify({ reason: 'corrected generation input' });
+    const retryResponse = await injectRequest(app, {
+      method: 'POST',
+      url: `/api/orders/${createdOrder.id}/retry`,
+      headers: jsonHeaders(retryPayload, bearerHeaders(userTokens.demoUser)),
+      body: retryPayload
+    });
+    assert.equal(retryResponse.status, 200);
+    const retriedOrder = retryResponse.json().order;
+    assert.equal(retriedOrder.status, 'queued');
+    assert.equal(retriedOrder.attempt_count, 1);
+    assert.equal(retriedOrder.metadata.dispatchGeneration, 2);
+    assert.notEqual(retriedOrder.point_reservation_id, createdOrder.point_reservation_id);
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 70);
+
+    const retryReservation = await pointReservationRepository.findById(retriedOrder.point_reservation_id);
+    assert.equal(retryReservation.status, 'RESERVED');
+    assert.equal(retryReservation.reservationKey, `order:${createdOrder.id}:points:reservation:2`);
+
+    const completed = await orderService.processQueuedOrder({
+      orderId: createdOrder.id,
+      dispatchGeneration: retriedOrder.metadata.dispatchGeneration,
+      jobId: 'test-order-retry-completion',
+      executor: async () => ({
+        status: 'completed',
+        output: { asset_id: 'asset-retry-001' },
+        reason: 'retry_completed'
+      })
+    });
+    assert.equal(completed.order.status, 'completed');
+    assert.equal(completed.order.attempt_count, 2);
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 70);
+    assert.equal(
+      (await pointReservationRepository.findById(retriedOrder.point_reservation_id)).status,
+      'COMMITTED'
+    );
+
+    const reservations = await pointReservationRepository.findByReference('ORDER', createdOrder.id);
+    assert.equal(reservations.length, 2);
+    assert.deepEqual(new Set(reservations.map((reservation) => reservation.status)), new Set(['RELEASED', 'COMMITTED']));
+
+    const pointEntries = await db.all(
+      'SELECT type, amount FROM points_transactions WHERE reference_type = ? AND reference_id = ?',
+      ['ORDER', createdOrder.id]
+    );
+    assert.equal(pointEntries.length, 4);
+    assert.equal(pointEntries.reduce((total, entry) => total + entry.amount, 0), -30);
+  });
+
+  test('stale order jobs cannot execute, fail, or finalize a newer retry generation', async () => {
+    await setPointBalance('demo-user', 100);
+
+    const service = await serviceRepository.findAvailableBySlug('transaction-record');
+    const template = await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-stale-dispatch',
+      title: 'Stale Dispatch Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 25
+    });
+    const created = await orderService.createOrder({
+      userId: 'demo-user',
+      idempotencyKey: 'order-stale-dispatch-001',
+      serviceSlug: 'transaction-record',
+      templateId: template.templateKey,
+      input: { reference: 'OPAY-STALE-DISPATCH-001' },
+      preflightAccepted: true
+    });
+
+    let signalFirstExecutorStarted;
+    let releaseFirstExecutor;
+    const firstExecutorStarted = new Promise((resolve) => {
+      signalFirstExecutorStarted = resolve;
+    });
+    const firstExecutorRelease = new Promise((resolve) => {
+      releaseFirstExecutor = resolve;
+    });
+    const firstProcessing = orderService.processQueuedOrder({
+      orderId: created.order.id,
+      dispatchGeneration: 1,
+      jobId: 'stale-dispatch-generation-1',
+      executor: async () => {
+        signalFirstExecutorStarted();
+        await firstExecutorRelease;
+        return {
+          status: 'completed',
+          output: { asset_id: 'stale-asset' },
+          reason: 'stale_executor_completed'
+        };
+      }
+    });
+    await firstExecutorStarted;
+
+    const failedFirstGeneration = await orderService.markOrderFailed({
+      orderId: created.order.id,
+      dispatchGeneration: 1,
+      failureCode: 'ORDER_JOB_EXHAUSTED',
+      failureMessage: 'Generation one queue attempts exhausted.',
+      reason: 'worker_attempts_exhausted'
+    });
+    assert.equal(failedFirstGeneration.order.status, 'failed');
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 100);
+
+    const retried = await orderService.retryOrder({
+      userId: 'demo-user',
+      orderId: created.order.id,
+      reason: 'retry after exhausted worker'
+    });
+    assert.equal(retried.order.status, 'queued');
+    assert.equal(retried.order.metadata.dispatchGeneration, 2);
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 75);
+
+    const staleFailure = await orderService.markOrderFailed({
+      orderId: created.order.id,
+      dispatchGeneration: 1,
+      reason: 'late_generation_one_failure'
+    });
+    assert.equal(staleFailure.skipped, true);
+    assert.equal(staleFailure.skipReason, 'stale_dispatch');
+    assert.equal(staleFailure.order.status, 'queued');
+
+    let staleExecutorCalled = false;
+    const staleStart = await orderService.processQueuedOrder({
+      orderId: created.order.id,
+      dispatchGeneration: 1,
+      executor: async () => {
+        staleExecutorCalled = true;
+        return { status: 'failed' };
+      }
+    });
+    assert.equal(staleStart.skipped, true);
+    assert.equal(staleStart.skipReason, 'stale_dispatch');
+    assert.equal(staleExecutorCalled, false);
+
+    let signalSecondExecutorStarted;
+    let releaseSecondExecutor;
+    const secondExecutorStarted = new Promise((resolve) => {
+      signalSecondExecutorStarted = resolve;
+    });
+    const secondExecutorRelease = new Promise((resolve) => {
+      releaseSecondExecutor = resolve;
+    });
+    const secondProcessing = orderService.processQueuedOrder({
+      orderId: created.order.id,
+      dispatchGeneration: 2,
+      jobId: 'current-dispatch-generation-2',
+      executor: async () => {
+        signalSecondExecutorStarted();
+        await secondExecutorRelease;
+        return {
+          status: 'completed',
+          output: { asset_id: 'current-asset' },
+          reason: 'current_executor_completed'
+        };
+      }
+    });
+    await secondExecutorStarted;
+
+    releaseFirstExecutor();
+    const staleFinalization = await firstProcessing;
+    assert.equal(staleFinalization.skipped, true);
+    assert.equal(staleFinalization.skipReason, 'stale_dispatch');
+    assert.equal(staleFinalization.order.status, 'processing');
+    assert.equal(staleFinalization.order.metadata.dispatchGeneration, 2);
+
+    const retryReservation = await pointReservationRepository.findById(
+      retried.order.point_reservation_id
+    );
+    assert.equal(retryReservation.status, 'RESERVED');
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 75);
+
+    releaseSecondExecutor();
+    const completed = await secondProcessing;
+    assert.equal(completed.order.status, 'completed');
+    assert.equal(completed.order.attempt_count, 2);
+    assert.equal(completed.order.output.asset_id, 'current-asset');
+    assert.equal(
+      (await pointReservationRepository.findById(retried.order.point_reservation_id)).status,
+      'COMMITTED'
+    );
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 75);
+  });
+
+  test('exhausted queued jobs release each retry hold without consuming a processing attempt', async () => {
+    await setPointBalance('demo-user', 100);
+
+    const service = await serviceRepository.findAvailableBySlug('transaction-record');
+    const template = await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-queued-failure',
+      title: 'Queued Failure Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 15
+    });
+    const created = await orderService.createOrder({
+      userId: 'demo-user',
+      idempotencyKey: 'order-queued-failure-001',
+      serviceSlug: 'transaction-record',
+      templateId: template.templateKey,
+      input: { reference: 'OPAY-QUEUED-FAILURE-001' },
+      preflightAccepted: true
+    });
+
+    const firstFailure = await orderService.markOrderFailed({
+      orderId: created.order.id,
+      failureCode: 'ORDER_JOB_EXHAUSTED',
+      failureMessage: 'Queue attempts exhausted.',
+      reason: 'worker_attempts_exhausted'
+    });
+    assert.equal(firstFailure.order.status, 'failed');
+    assert.equal(firstFailure.order.attempt_count, 0);
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 100);
+
+    const firstRetry = await orderService.retryOrder({
+      userId: 'demo-user',
+      orderId: created.order.id,
+      reason: 'retry dispatch'
+    });
+    assert.equal(firstRetry.order.attempt_count, 0);
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 85);
+
+    await orderService.markOrderFailed({
+      orderId: created.order.id,
+      dispatchGeneration: firstRetry.order.metadata.dispatchGeneration,
+      failureCode: 'ORDER_JOB_EXHAUSTED',
+      failureMessage: 'Queue attempts exhausted again.',
+      reason: 'worker_attempts_exhausted'
+    });
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 100);
+
+    const secondRetry = await orderService.retryOrder({
+      userId: 'demo-user',
+      orderId: created.order.id,
+      reason: 'retry dispatch again'
+    });
+    assert.equal(secondRetry.order.attempt_count, 0);
+    assert.notEqual(secondRetry.order.point_reservation_id, firstRetry.order.point_reservation_id);
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 85);
+
+    const reservations = await pointReservationRepository.findByReference('ORDER', created.order.id);
+    assert.equal(reservations.length, 3);
+    assert.deepEqual(
+      new Set(reservations.map((reservation) => reservation.reservationKey)),
+      new Set([
+        `order:${created.order.id}:points`,
+        `order:${created.order.id}:points:reservation:2`,
+        `order:${created.order.id}:points:reservation:3`
+      ])
+    );
+    assert.equal(reservations.filter((reservation) => reservation.status === 'RESERVED').length, 1);
+    assert.equal(reservations.filter((reservation) => reservation.status === 'RELEASED').length, 2);
+  });
+
+  test('order dispatcher recovers dispatch-pending orders in bounded batches', async () => {
+    await setPointBalance('demo-user', 100);
+    const service = await serviceRepository.findBySlug('transaction-record');
+    const template = await serviceTemplateRepository.upsert({
+      serviceId: service.id,
+      templateKey: 'order-recovery',
+      title: 'Recovery Transaction Record Order',
+      status: 'active',
+      receiptType: 'transaction-record',
+      costPoints: 5
+    });
+
+    const createdOrderIds = [];
+    for (const suffix of ['a', 'b']) {
+      const payload = JSON.stringify({
+        serviceSlug: 'transaction-record',
+        templateId: template.templateKey,
+        input: {
+          reference: `OPAY-RECOVERY-${suffix.toUpperCase()}`
+        },
+        preflightAccepted: true
+      });
+      const response = await injectRequest(app, {
+        method: 'POST',
+        url: '/api/orders',
+        headers: jsonHeaders(
+          payload,
+          bearerHeaders(userTokens.demoUser, {
+            'idempotency-key': `order-recovery-${suffix}`
+          })
+        ),
+        body: payload
+      });
+
+      assert.equal(response.status, 201);
+      assert.equal(response.json().order.queue_status, 'dispatch_pending');
+      createdOrderIds.push(response.json().order.id);
+    }
+
+    const recoveryResult = await dispatchPendingOrders({ limit: 1 });
+
+    assert.equal(recoveryResult.scanned, 1);
+    assert.equal(recoveryResult.dispatched, 1);
+    assert.equal(recoveryResult.failed, 0);
+    assert.ok(createdOrderIds.includes(recoveryResult.results[0].orderId));
+
+    const processedOrder = await db.get('SELECT * FROM orders WHERE id = ?', [recoveryResult.results[0].orderId]);
+    assert.equal(processedOrder.status, 'manual_review');
+    assert.equal(processedOrder.queue_status, 'unavailable');
+    assert.equal(processedOrder.failure_code, 'ORDER_HANDLER_UNAVAILABLE');
+
+    const remainingPending = await db.all(
+      "SELECT id FROM orders WHERE status = 'queued' AND queue_status = 'dispatch_pending' AND id IN (?, ?)",
+      createdOrderIds
+    );
+    assert.equal(remainingPending.length, 1);
   });
 
   test('top-up order endpoints persist user funding orders and require admin completion for point credit', async () => {
@@ -1285,6 +2467,8 @@ describe('API integration flows', () => {
     assert.equal(response.status, 200);
     const body = response.json();
     assert.equal(body.user.displayName, 'Renamed Demo User');
+    assert.equal(body.user.points, 500);
+    assert.equal(body.user.profile.points, 500);
 
     const profile = await profileRepository.findByUserId('demo-user');
     assert.equal(profile.name, 'Renamed Demo User');
@@ -1395,7 +2579,39 @@ describe('API integration flows', () => {
 
     assert.equal(listResponse.status, 200);
     const listBody = listResponse.json();
-    assert.ok(listBody.data.some((user) => user.user_id === 'demo-user'));
+    const listedDemoUser = listBody.data.find((user) => user.user_id === 'demo-user');
+    assert.ok(listedDemoUser);
+    assert.equal(listedDemoUser.points, 500);
+    assert.equal(listedDemoUser.profile.points, 500);
+    assert.deepEqual(listedDemoUser.point_balance, {
+      ledger_balance: 500,
+      projection_balance: 500,
+      difference: 0,
+      reconciled: true
+    });
+
+    await db.run('UPDATE profiles SET points = ? WHERE user_id = ?', [490, 'demo-user']);
+    try {
+      const driftedListResponse = await injectRequest(app, {
+        method: 'GET',
+        url: '/api/admin/users',
+        headers: bearerHeaders(adminToken)
+      });
+      assert.equal(driftedListResponse.status, 200);
+      const driftedDemoUser = driftedListResponse
+        .json()
+        .data.find((user) => user.user_id === 'demo-user');
+      assert.equal(driftedDemoUser.points, 500);
+      assert.equal(driftedDemoUser.profile.points, 500);
+      assert.deepEqual(driftedDemoUser.point_balance, {
+        ledger_balance: 500,
+        projection_balance: 490,
+        difference: -10,
+        reconciled: false
+      });
+    } finally {
+      await db.run('UPDATE profiles SET points = ? WHERE user_id = ?', [500, 'demo-user']);
+    }
 
     const adjustmentPayload = JSON.stringify({
       delta: 15,
@@ -1405,7 +2621,10 @@ describe('API integration flows', () => {
     const adjustmentResponse = await injectRequest(app, {
       method: 'POST',
       url: '/api/admin/users/demo-user/points',
-      headers: jsonHeaders(adjustmentPayload, bearerHeaders(adminToken)),
+      headers: jsonHeaders(
+        adjustmentPayload,
+        bearerHeaders(adminToken, { 'idempotency-key': 'admin-adjust-demo-user-001' })
+      ),
       body: adjustmentPayload
     });
 
@@ -1413,6 +2632,13 @@ describe('API integration flows', () => {
     const adjustmentBody = adjustmentResponse.json();
     assert.equal(adjustmentBody.user.user_id, 'demo-user');
     assert.equal(adjustmentBody.user.points, 515);
+    assert.equal(adjustmentBody.user.profile.points, 515);
+    assert.deepEqual(adjustmentBody.user.point_balance, {
+      ledger_balance: 515,
+      projection_balance: 515,
+      difference: 0,
+      reconciled: true
+    });
 
     const pointsResponse = await injectRequest(app, {
       method: 'GET',
@@ -1425,6 +2651,97 @@ describe('API integration flows', () => {
 
     const profile = await profileRepository.findByUserId('demo-user');
     assert.equal(profile.points, 515);
+  });
+
+  test('admin point reconciliation is authorized, idempotent, audited, and conflict-safe', async () => {
+    await setPointBalance('demo-user', 100);
+    await db.run('UPDATE profiles SET points = ? WHERE user_id = ?', [90, 'demo-user']);
+
+    const unauthorizedResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/admin/users/demo-user/points/reconciliation',
+      headers: bearerHeaders(userTokens.demoUser)
+    });
+    assert.equal(unauthorizedResponse.status, 401);
+    assert.equal(unauthorizedResponse.json().code, 'ADMIN_AUTH_REQUIRED');
+
+    const driftResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/admin/users/demo-user/points/reconciliation',
+      headers: bearerHeaders(adminToken)
+    });
+    assert.equal(driftResponse.status, 200);
+    assert.deepEqual(driftResponse.json().reconciliation, {
+      user_id: 'demo-user',
+      ledger_balance: 100,
+      projection_balance: 90,
+      difference: -10,
+      reconciled: false
+    });
+
+    const missingKeyPayload = JSON.stringify({ reason: 'Repair point projection drift' });
+    const missingKeyResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/admin/users/demo-user/points/reconciliation',
+      headers: jsonHeaders(missingKeyPayload, bearerHeaders(adminToken)),
+      body: missingKeyPayload
+    });
+    assert.equal(missingKeyResponse.status, 400);
+    assert.equal(missingKeyResponse.json().code, 'IDEMPOTENCY_KEY_REQUIRED');
+
+    const reconcileHeaders = jsonHeaders(
+      missingKeyPayload,
+      bearerHeaders(adminToken, { 'idempotency-key': 'point-reconcile-demo-001' })
+    );
+    const reconcileResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/admin/users/demo-user/points/reconciliation',
+      headers: reconcileHeaders,
+      body: missingKeyPayload
+    });
+    assert.equal(reconcileResponse.status, 200);
+    assert.deepEqual(reconcileResponse.json().reconciliation, {
+      user_id: 'demo-user',
+      ledger_balance: 100,
+      projection_balance: 100,
+      difference: 0,
+      reconciled: true
+    });
+
+    const retryResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/admin/users/demo-user/points/reconciliation',
+      headers: reconcileHeaders,
+      body: missingKeyPayload
+    });
+    assert.equal(retryResponse.status, 200);
+    assert.equal(retryResponse.json().reconciliation.reconciled, true);
+
+    const eventCount = await db.get(
+      'SELECT COUNT(*) AS count FROM points_transactions WHERE user_id = ? AND type = ?',
+      ['demo-user', 'POINT_PROJECTION_RECONCILIATION']
+    );
+    assert.equal(eventCount.count, 1);
+
+    const auditCount = await db.get(
+      'SELECT COUNT(*) AS count FROM audit_logs WHERE entity_type = ? AND entity_id = ? AND action = ?',
+      ['user', 'demo-user', 'slipcraft.admin.points_reconciled']
+    );
+    assert.equal(auditCount.count, 1);
+
+    const conflictPayload = JSON.stringify({ reason: 'A different repair reason' });
+    const conflictResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/admin/users/demo-user/points/reconciliation',
+      headers: jsonHeaders(
+        conflictPayload,
+        bearerHeaders(adminToken, { 'idempotency-key': 'point-reconcile-demo-001' })
+      ),
+      body: conflictPayload
+    });
+    assert.equal(conflictResponse.status, 409);
+    assert.equal(conflictResponse.json().code, 'POINT_TRANSACTION_ENTRY_CONFLICT');
+    assert.equal((await profileRepository.findByUserId('demo-user')).points, 100);
   });
 
   test('PATCH /api/admin/config updates platform content settings', async () => {
@@ -1895,6 +3212,33 @@ describe('API integration flows', () => {
     assert.equal(stripe.unresolved_issues, 1);
     assert.ok(stripe.reasons.some((reason) => reason.includes('webhook')));
     assert.ok(stripe.next_actions.some((action) => action.includes('webhook')));
+  });
+
+  test('GET /api/admin/payment-providers/readiness includes disabled discovery modules safely', async () => {
+    const unauthorized = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/admin/payment-providers/readiness'
+    });
+    assert.equal(unauthorized.status, 401);
+
+    const response = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/admin/payment-providers/readiness',
+      headers: bearerHeaders(adminToken)
+    });
+
+    assert.equal(response.status, 200);
+    const body = response.json();
+    const binance = body.data.find((entry) => entry.manifest.key === 'binance');
+    const paypal = body.data.find((entry) => entry.manifest.key === 'paypal');
+
+    assert.equal(body.data.length, 8);
+    assert.equal(binance.manifest.enabled, false);
+    assert.equal(binance.readiness.status, 'disabled');
+    assert.equal(binance.health, null);
+    assert.equal(paypal.manifest.enabled, true);
+    assert.equal(typeof paypal.health.score, 'number');
+    assert.equal(JSON.stringify(body).includes('paypal-client-secret'), false);
   });
 
   test('admin can create, onboard, refresh, and webhook-sync a Stripe connected account', async () => {
@@ -2770,6 +4114,31 @@ describe('API integration flows', () => {
     assert.ok(timelineBody.data.some((entry) => entry.action === 'invoice.note_added'));
   });
 
+  test('referral claims award the ledger bonus without exposing referred-user point projections', async () => {
+    const referrerProfile = await profileRepository.findByUserId('demo-user');
+    const balanceBefore = await pointLedgerService.getBalance('demo-user');
+    const payload = JSON.stringify({
+      action: 'claim',
+      referralCode: referrerProfile.referralCode
+    });
+
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/referral',
+      headers: jsonHeaders(payload, bearerHeaders(userTokens.secondaryUser)),
+      body: payload
+    });
+
+    assert.equal(response.status, 201);
+    const body = response.json();
+    assert.equal(body.user_id, 'demo-user');
+    assert.equal(body.referral_count, 1);
+    assert.equal(body.referred_users.length, 1);
+    assert.equal(body.referred_users[0].id, 'secondary-user');
+    assert.equal(Object.hasOwn(body.referred_users[0], 'points'), false);
+    assert.equal(await pointLedgerService.getBalance('demo-user'), balanceBefore + body.points_earned);
+  });
+
   test('telegram mini app auth, points lookup, receipt generation, email dispatch, referral stats, and telegram webhook all work through the SlipCraft endpoints', async () => {
     const initData = createTelegramMiniAppInitData({
       user: {
@@ -2808,6 +4177,7 @@ describe('API integration flows', () => {
     assert.equal(pointsResponse.json().points, 50);
 
     const receiptPayload = JSON.stringify({
+      serviceSlug: 'faker-data',
       type: 'bank',
       title: 'SlipCraft Demo Receipt',
       details: {
@@ -2829,6 +4199,61 @@ describe('API integration flows', () => {
     assert.match(receiptBody.pdf_data_url, /^data:application\/pdf;base64,/);
     assert.match(receiptBody.image_data_url, /^data:image\/svg\+xml;base64,/);
     assert.equal(receiptBody.summary.remaining_points, 40);
+    assert.deepEqual(receiptBody.safety, {
+      mode: 'sandbox',
+      required_markings: SANDBOX_REQUIRED_MARKINGS
+    });
+    assert.equal(receiptBody.receipt.data.details.service, 'faker-data');
+    assert.equal(receiptBody.receipt.data.details.sandbox, true);
+    assert.deepEqual(receiptBody.receipt.data.details.required_markings, SANDBOX_REQUIRED_MARKINGS);
+    for (const marking of SANDBOX_REQUIRED_MARKINGS) {
+      assert.ok(receiptBody.receipt.data.fields.some((field) => field.value === marking));
+      assertReceiptArtifactsInclude(receiptBody, marking);
+    }
+
+    const pointReservations = await db.all(
+      'SELECT * FROM point_reservations WHERE user_id = ? AND reference_type = ? AND reference_id = ?',
+      [authBody.user.id, 'RECEIPT', receiptBody.receipt.id]
+    );
+    assert.equal(pointReservations.length, 1);
+    assert.equal(pointReservations[0].status, 'COMMITTED');
+    assert.equal(pointReservations[0].amount, 10);
+    assert.equal(pointReservations[0].available_points_before, 50);
+    assert.equal(pointReservations[0].available_points_after, 40);
+    assert.ok(pointReservations[0].committed_at);
+
+    const receiptPointEntries = await db.all(
+      'SELECT * FROM points_transactions WHERE reference_type = ? AND reference_id = ? ORDER BY created_at ASC',
+      ['RECEIPT', receiptBody.receipt.id]
+    );
+    assert.equal(receiptPointEntries.length, 2);
+    assert.deepEqual(receiptPointEntries.map((entry) => entry.amount), [-10, 0]);
+    assert.equal(receiptPointEntries[0].type, 'RECEIPT_SPEND');
+    assert.equal(receiptPointEntries[1].type, 'POINT_RESERVATION_COMMIT');
+    assert.equal(receiptPointEntries[0].entry_key, `point-reservation:${pointReservations[0].id}:hold`);
+    assert.equal(receiptPointEntries[1].entry_key, `point-reservation:${pointReservations[0].id}:commit`);
+
+    const blockedReceiptPayload = JSON.stringify({
+      serviceSlug: 'opay',
+      type: 'bank',
+      details: {
+        amount: '25.00'
+      }
+    });
+    const blockedReceiptResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/receipt/generate',
+      headers: jsonHeaders(blockedReceiptPayload, bearerHeaders(authBody.token)),
+      body: blockedReceiptPayload
+    });
+
+    assert.equal(blockedReceiptResponse.status, 410);
+    assert.equal(blockedReceiptResponse.json().code, 'LEGACY_RECEIPT_GENERATION_DISABLED');
+    assert.equal(await pointLedgerService.getBalance(authBody.user.id), 40);
+    assert.equal(
+      (await db.get('SELECT COUNT(*) AS count FROM receipts WHERE user_id = ?', [authBody.user.id])).count,
+      1
+    );
 
     const emailPayload = JSON.stringify({
       receiptId: receiptBody.receipt.id,
@@ -2898,6 +4323,51 @@ describe('API integration flows', () => {
     assert.equal(telegramBody.command, '/balance');
     assert.equal(telegramBody.response.data.points, 40);
 
+    const telegramProfilePayload = JSON.stringify({
+      update_id: 5,
+      message: {
+        text: '/profile',
+        chat: {
+          id: 'tg-chat-1'
+        },
+        from: {
+          id: '88001',
+          username: 'slipcraft_bot_user',
+          first_name: 'Slip',
+          last_name: 'Craft'
+        }
+      }
+    });
+
+    const telegramProfileResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/telegram/webhook',
+      headers: jsonHeaders(telegramProfilePayload, {
+        'x-telegram-bot-api-secret-token': ''
+      }),
+      body: telegramProfilePayload
+    });
+
+    assert.equal(telegramProfileResponse.status, 200);
+    assert.equal(telegramProfileResponse.json().response.data.points, 40);
+
+    await db.run('UPDATE profiles SET points = points + 1 WHERE user_id = ?', [authBody.user.id]);
+    try {
+      const unreconciledProfileResponse = await injectRequest(app, {
+        method: 'POST',
+        url: '/api/telegram/webhook',
+        headers: jsonHeaders(telegramProfilePayload, {
+          'x-telegram-bot-api-secret-token': ''
+        }),
+        body: telegramProfilePayload
+      });
+
+      assert.equal(unreconciledProfileResponse.status, 409);
+      assert.equal(unreconciledProfileResponse.json().code, 'POINT_LEDGER_OUT_OF_BALANCE');
+    } finally {
+      await db.run('UPDATE profiles SET points = points - 1 WHERE user_id = ?', [authBody.user.id]);
+    }
+
     const telegramMiniAppPayload = JSON.stringify({
       update_id: 4,
       message: {
@@ -2926,9 +4396,11 @@ describe('API integration flows', () => {
     assert.equal(telegramMiniAppResponse.status, 200);
     const telegramMiniAppBody = telegramMiniAppResponse.json();
     assert.equal(telegramMiniAppBody.command, '/miniapp');
-    assert.ok(telegramMiniAppBody.response.data.reply_markup.inline_keyboard[0][0].web_app.url.includes('/miniapp?startapp=dashboard'));
-    assert.ok(telegramMiniAppBody.response.data.launch_buttons.some((button) => button.section === 'activity'));
-    assert.ok(telegramMiniAppBody.response.data.launch_buttons.some((button) => button.section === 'security'));
+    assert.equal(telegramMiniAppBody.response.data.reply_markup.inline_keyboard[0][0].text, 'Open Transferly');
+    assert.equal(telegramMiniAppBody.response.data.reply_markup.inline_keyboard[0][0].web_app.url, 'https://mini.transferly.test');
+    assert.deepEqual(telegramMiniAppBody.response.data.launch_buttons, [
+      { text: 'Open Transferly', section: 'dashboard', url: 'https://mini.transferly.test' }
+    ]);
 
     const telegramGeneratePayload = JSON.stringify({
       update_id: 2,
@@ -2958,7 +4430,8 @@ describe('API integration flows', () => {
     assert.equal(telegramGenerateResponse.status, 200);
     const telegramGenerateBody = telegramGenerateResponse.json();
     assert.equal(telegramGenerateBody.command, '/generate_receipt');
-    assert.equal(telegramGenerateBody.response.data.receipt.data.details.service, 'opay');
+    assert.equal(telegramGenerateBody.response.ok, false);
+    assert.equal(telegramGenerateBody.response.data.code, 'LEGACY_RECEIPT_GENERATION_DISABLED');
 
     const telegramHistoryPayload = JSON.stringify({
       update_id: 3,
@@ -2988,14 +4461,13 @@ describe('API integration flows', () => {
     assert.equal(telegramHistoryResponse.status, 200);
     const telegramHistoryBody = telegramHistoryResponse.json();
     assert.equal(telegramHistoryBody.command, '/history');
-    assert.equal(telegramHistoryBody.response.data.length, 1);
-    assert.equal(telegramHistoryBody.response.data[0].data.details.service, 'opay');
+    assert.equal(telegramHistoryBody.response.data.length, 0);
 
     const receipt = await receiptRepository.findById(receiptBody.receipt.id);
     assert.equal(receipt.status, 'EMAILED');
 
     const profile = await profileRepository.findByUserId(authBody.user.id);
-    assert.equal(profile.points, 30);
+    assert.equal(profile.points, 40);
   });
 
   test('POST /api/auth/telegram-mini-app validates Telegram init data and issues a user token', async () => {
@@ -3024,6 +4496,7 @@ describe('API integration flows', () => {
     assert.equal(response.status, 200);
     const body = response.json();
     assert.ok(body.token);
+    assert.ok(body.session_expires_at);
     assert.equal(body.user.email, 'telegram-9001002@telegram.transferly.local');
     assert.equal(body.user.profile.name, 'Mini App');
     assert.equal(body.user.profile.points, 50);
@@ -3031,6 +4504,15 @@ describe('API integration flows', () => {
     const account = await telegramRepository.findAccountByTelegramUserId(9001002);
     assert.equal(account.userId, body.user.id);
     assert.equal(account.username, 'miniapp_user');
+    assert.equal(account.languageCode, 'en');
+    assert.ok(account.lastAuthenticatedAt);
+
+    const tokenPayload = JSON.parse(Buffer.from(body.token.split('.')[1], 'base64url').toString('utf8'));
+    const authSession = await authSessionRepository.findById(tokenPayload.sid);
+    assert.equal(authSession.userId, body.user.id);
+    assert.equal(authSession.telegramUserId, '9001002');
+    assert.equal(authSession.currentTokenId, tokenPayload.jti);
+    assert.equal(authSession.status, 'active');
 
     const meResponse = await injectRequest(app, {
       method: 'GET',
@@ -3040,6 +4522,16 @@ describe('API integration flows', () => {
 
     assert.equal(meResponse.status, 200);
     assert.equal(meResponse.json().user.id, body.user.id);
+
+    const replayResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/auth/telegram-mini-app',
+      headers: jsonHeaders(payload),
+      body: payload
+    });
+
+    assert.equal(replayResponse.status, 409);
+    assert.equal(replayResponse.json().code, 'TELEGRAM_INIT_DATA_REPLAYED');
 
     const tamperedInitData = `${initData.slice(0, -1)}${initData.endsWith('0') ? '1' : '0'}`;
     const tamperedPayload = JSON.stringify({
@@ -3054,10 +4546,180 @@ describe('API integration flows', () => {
 
     assert.equal(tamperedResponse.status, 401);
     assert.equal(tamperedResponse.json().code, 'TELEGRAM_INIT_DATA_INVALID');
+
+    await db.run("UPDATE users SET status = 'suspended' WHERE id = ?", [body.user.id]);
+
+    const suspendedSessionResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/me',
+      headers: bearerHeaders(body.token)
+    });
+
+    assert.equal(suspendedSessionResponse.status, 403);
+    assert.equal(suspendedSessionResponse.json().code, 'ACCOUNT_NOT_ACTIVE');
+
+    const suspendedInitData = createTelegramMiniAppInitData({
+      user: {
+        id: 9001002,
+        first_name: 'Mini',
+        last_name: 'App',
+        username: 'miniapp_user',
+        language_code: 'en'
+      },
+      startParam: 'suspended-account'
+    });
+    const suspendedPayload = JSON.stringify({ initData: suspendedInitData });
+    const suspendedLoginResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/auth/telegram-mini-app',
+      headers: jsonHeaders(suspendedPayload),
+      body: suspendedPayload
+    });
+
+    assert.equal(suspendedLoginResponse.status, 403);
+    assert.equal(suspendedLoginResponse.json().code, 'ACCOUNT_NOT_ACTIVE');
+
+    const sessionCount = await db.get('SELECT COUNT(*) AS count FROM auth_sessions WHERE user_id = ?', [body.user.id]);
+    assert.equal(sessionCount.count, 1);
+
+    await db.run("UPDATE users SET status = 'active' WHERE id = ?", [body.user.id]);
+    await db.run(
+      "UPDATE auth_sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?",
+      [authSession.id]
+    );
+
+    const expiredSessionResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/me',
+      headers: bearerHeaders(body.token)
+    });
+
+    assert.equal(expiredSessionResponse.status, 401);
+    assert.equal(expiredSessionResponse.json().code, 'SESSION_EXPIRED');
   });
 
-  test('telegram receipt webhook preserves Transferly service-specific details and filters history by service', async () => {
-    await profileRepository.updateByUserId('demo-user', { points: 500 });
+  test('POST /api/auth/telegram preserves owner authorization for workspace and admin routes', async () => {
+    const initData = createTelegramMiniAppInitData({
+      user: {
+        id: 9001003,
+        first_name: 'Owner',
+        last_name: 'User',
+        username: 'transferly_owner',
+        language_code: 'en'
+      },
+      startParam: 'admin'
+    });
+    const payload = JSON.stringify({
+      initData,
+      startParam: 'admin'
+    });
+
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/auth/telegram',
+      headers: jsonHeaders(payload),
+      body: payload
+    });
+
+    assert.equal(response.status, 200);
+    const body = response.json();
+    assert.ok(body.token);
+    assert.equal(body.user.role, 'OWNER');
+    assert.equal(body.user.isAdmin, true);
+    assert.equal(body.user.isOwner, true);
+    assert.equal(body.user.profile.role, 'OWNER');
+
+    const workspaceResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/workspace',
+      headers: bearerHeaders(body.token)
+    });
+
+    assert.equal(workspaceResponse.status, 200);
+    assert.equal(workspaceResponse.json().user.id, body.user.id);
+
+    await db.run('UPDATE profiles SET points = points + 1 WHERE user_id = ?', [body.user.id]);
+    try {
+      const unreconciledRefreshResponse = await injectRequest(app, {
+        method: 'POST',
+        url: '/api/auth/refresh',
+        headers: bearerHeaders(body.token)
+      });
+
+      assert.equal(unreconciledRefreshResponse.status, 409);
+      assert.equal(unreconciledRefreshResponse.json().code, 'POINT_LEDGER_OUT_OF_BALANCE');
+    } finally {
+      await db.run('UPDATE profiles SET points = points - 1 WHERE user_id = ?', [body.user.id]);
+    }
+
+    const refreshResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: bearerHeaders(body.token)
+    });
+
+    assert.equal(refreshResponse.status, 200);
+    const refreshedBody = refreshResponse.json();
+    assert.ok(refreshedBody.token);
+    assert.equal(refreshedBody.user.role, 'OWNER');
+
+    const rotatedTokenResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/me',
+      headers: bearerHeaders(body.token)
+    });
+
+    assert.equal(rotatedTokenResponse.status, 401);
+    assert.equal(rotatedTokenResponse.json().code, 'SESSION_INVALID');
+
+    const adminResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/admin/users',
+      headers: bearerHeaders(refreshedBody.token)
+    });
+
+    assert.equal(adminResponse.status, 200);
+
+    await profileRepository.updateByUserId(body.user.id, { role: 'USER' });
+    const downgradedAdminResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/admin/users',
+      headers: bearerHeaders(refreshedBody.token)
+    });
+
+    assert.equal(downgradedAdminResponse.status, 401);
+    assert.equal(downgradedAdminResponse.json().code, 'ADMIN_AUTH_REQUIRED');
+
+    const crossAccountResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/user/secondary-user/points',
+      headers: bearerHeaders(refreshedBody.token)
+    });
+
+    assert.equal(crossAccountResponse.status, 403);
+    assert.equal(crossAccountResponse.json().code, 'USER_SCOPE_VIOLATION');
+
+    const logoutResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: bearerHeaders(refreshedBody.token)
+    });
+
+    assert.equal(logoutResponse.status, 200);
+    assert.deepEqual(logoutResponse.json(), { ok: true, revoked: true });
+
+    const revokedTokenResponse = await injectRequest(app, {
+      method: 'GET',
+      url: '/api/me',
+      headers: bearerHeaders(refreshedBody.token)
+    });
+
+    assert.equal(revokedTokenResponse.status, 401);
+    assert.equal(revokedTokenResponse.json().code, 'SESSION_INVALID');
+  });
+
+  test('telegram receipt webhook rejects non-sandbox legacy receipt services without spending points', async () => {
+    await setPointBalance('demo-user', 500);
     await telegramRepository.upsertAccount({
       userId: 'demo-user',
       telegramUserId: 'tg-transferly-services',
@@ -3290,6 +4952,9 @@ describe('API integration flows', () => {
       }
     ];
 
+    const receiptCountBefore = (await db.get('SELECT COUNT(*) AS count FROM receipts WHERE user_id = ?', ['demo-user'])).count;
+    const pointBalanceBefore = await pointLedgerService.getBalance('demo-user');
+
     for (const [index, serviceRequest] of serviceRequests.entries()) {
       const telegramPayload = JSON.stringify({
         update_id: 3000 + index,
@@ -3319,21 +4984,15 @@ describe('API integration flows', () => {
       assert.equal(response.status, 200);
       const body = response.json();
       assert.equal(body.command, '/generate_receipt');
-      assert.equal(body.response.data.receipt.data.details.service, serviceRequest.details.service);
-      assertReceiptLayout(body.response.data, serviceRequest.providerName, serviceRequest.category);
-
-      for (const [key, value] of Object.entries(serviceRequest.details)) {
-        assert.equal(body.response.data.receipt.data.details[key], value);
-      }
-
-      for (const [label, value] of serviceRequest.artifactChecks) {
-        assert.ok(
-          body.response.data.receipt.data.fields.some((field) => field.label === label && field.value === value)
-        );
-        assertReceiptArtifactsInclude(body.response.data, label);
-        assertReceiptArtifactsInclude(body.response.data, value);
-      }
+      assert.equal(body.response.ok, false);
+      assert.equal(body.response.data.code, 'LEGACY_RECEIPT_GENERATION_DISABLED');
     }
+
+    assert.equal(await pointLedgerService.getBalance('demo-user'), pointBalanceBefore);
+    assert.equal(
+      (await db.get('SELECT COUNT(*) AS count FROM receipts WHERE user_id = ?', ['demo-user'])).count,
+      receiptCountBefore
+    );
 
     const paypalHistoryPayload = JSON.stringify({
       update_id: 4000,
@@ -3362,9 +5021,7 @@ describe('API integration flows', () => {
 
     assert.equal(paypalHistoryResponse.status, 200);
     const paypalHistoryBody = paypalHistoryResponse.json();
-    assert.equal(paypalHistoryBody.response.data.length, 1);
-    assert.equal(paypalHistoryBody.response.data[0].data.details.service, 'paypal');
-    assert.equal(paypalHistoryBody.response.data[0].data.details.invoice_or_transaction_id, 'PAYPAL-INV-001');
+    assert.equal(paypalHistoryBody.response.data.length, 0);
 
     const cryptoHistoryPayload = JSON.stringify({
       update_id: 4001,
@@ -3393,9 +5050,7 @@ describe('API integration flows', () => {
 
     assert.equal(cryptoHistoryResponse.status, 200);
     const cryptoHistoryBody = cryptoHistoryResponse.json();
-    assert.equal(cryptoHistoryBody.response.data.length, 1);
-    assert.equal(cryptoHistoryBody.response.data[0].data.details.service, 'crypto-receipts');
-    assert.equal(cryptoHistoryBody.response.data[0].data.details.transaction_hash, 'CRYPTO-HASH-001');
+    assert.equal(cryptoHistoryBody.response.data.length, 0);
   });
 
   test('user-scoped invoice access blocks cross-account reads and lists only owned records', async () => {
@@ -4296,6 +5951,16 @@ describe('API integration flows', () => {
     assert.equal(recoveryBody.recovery.recovery_job_name, 'process-approved-payout');
     assert.equal(recoveryBody.recovery.note, 'retry after provider incident');
 
+    const retryResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/api/admin/dead-letters/17/retry',
+      headers: jsonHeaders(recoveryPayload, bearerHeaders(adminToken)),
+      body: recoveryPayload
+    });
+
+    assert.equal(retryResponse.status, 200);
+    assert.equal(retryResponse.json().recovery.recovery_job_id, 'recovered-job-1');
+
     opsService.getQueueOverview = originalGetQueueOverview;
     opsService.listDeadLetterJobs = originalListDeadLetterJobs;
     opsService.recoverDeadLetterJob = originalRecoverDeadLetterJob;
@@ -4572,6 +6237,16 @@ describe('API integration flows', () => {
     const duplicateBody = duplicateResponse.json();
     assert.equal(duplicateBody.duplicate, true);
 
+    const unsignedDuplicateResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paypal',
+      headers: jsonHeaders(firstPayload),
+      body: firstPayload
+    });
+
+    assert.equal(unsignedDuplicateResponse.status, 400);
+    assert.equal(unsignedDuplicateResponse.json().code, 'VALIDATION_ERROR');
+
     const webhookEvent = await webhookEventRepository.findByEventId('WH-EVENT-1');
     assert.ok(webhookEvent);
     assert.equal(webhookEvent.status, 'PROCESSED');
@@ -4591,5 +6266,162 @@ describe('API integration flows', () => {
 
     assert.equal(response.status, 401);
     assert.equal(response.json().code, 'ADMIN_AUTH_REQUIRED');
+  });
+
+  test('Paystack charge.success webhook verifies signature, credits pending balance, and deduplicates', async () => {
+    const paystackRef = `paystack-test-ref-${Date.now()}`;
+    await invoiceRepository.create({
+      userId: 'demo-user',
+      paypalInvoiceId: paystackRef,
+      invoiceNumber: `PS-${Date.now()}`,
+      status: 'SENT',
+      amountCents: 5000,
+      currencyCode: 'USD',
+      recipientEmail: 'buyer@example.com',
+      description: 'Paystack webhook invoice',
+      invoiceUrl: `https://paystack.test/${paystackRef}`,
+      paypalDetails: {},
+      metadata: { provider: 'paystack' }
+    });
+
+    const webhookPayload = JSON.stringify({
+      event: 'charge.success',
+      data: {
+        id: 900001,
+        reference: paystackRef,
+        status: 'success',
+        amount: 5000,
+        currency: 'USD',
+        channel: 'card'
+      }
+    });
+
+    const sig = createPaystackSignature(webhookPayload);
+
+    const webhookResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paystack',
+      headers: jsonHeaders(webhookPayload, { 'x-paystack-signature': sig }),
+      body: webhookPayload
+    });
+
+    assert.equal(webhookResponse.status, 202, `expected 202, got ${webhookResponse.status}: ${JSON.stringify(webhookResponse.json())}`);
+    assert.equal(webhookResponse.json().duplicate, false);
+
+    const updatedInvoice = await invoiceRepository.findByPaypalInvoiceId(paystackRef);
+    assert.equal(updatedInvoice.status, 'PAID');
+    assert.equal(updatedInvoice.metadata.provider, 'paystack');
+
+    const user = await userRepository.findById('demo-user');
+    assert.ok(user.wallet.pendingBalanceCents >= 5000);
+
+    // Duplicate: same event_id — should return 200 and NOT double-credit
+    const balanceBefore = user.wallet.pendingBalanceCents;
+    const dupResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paystack',
+      headers: jsonHeaders(webhookPayload, { 'x-paystack-signature': sig }),
+      body: webhookPayload
+    });
+    assert.equal(dupResponse.status, 200);
+    assert.equal(dupResponse.json().duplicate, true);
+
+    const userAfterDup = await userRepository.findById('demo-user');
+    assert.equal(userAfterDup.wallet.pendingBalanceCents, balanceBefore);
+  });
+
+  test('Paystack webhook rejects invalid signature with 400', async () => {
+    const webhookPayload = JSON.stringify({ event: 'charge.success', data: { id: 1, reference: 'x', status: 'success' } });
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paystack',
+      headers: jsonHeaders(webhookPayload, { 'x-paystack-signature': 'deadbeef' }),
+      body: webhookPayload
+    });
+    assert.equal(response.status, 400);
+  });
+
+  test('Flutterwave charge.completed webhook verifies hash, credits pending balance, and deduplicates', async () => {
+    const flwTxRef = `flw-test-ref-${Date.now()}`;
+    await invoiceRepository.create({
+      userId: 'demo-user',
+      paypalInvoiceId: flwTxRef,
+      invoiceNumber: `FLW-${Date.now()}`,
+      status: 'SENT',
+      amountCents: 7500,
+      currencyCode: 'USD',
+      recipientEmail: 'buyer@example.com',
+      description: 'Flutterwave webhook invoice',
+      invoiceUrl: `https://flutterwave.test/${flwTxRef}`,
+      paypalDetails: {},
+      metadata: { provider: 'flutterwave' }
+    });
+
+    const webhookPayload = JSON.stringify({
+      event: 'charge.completed',
+      data: {
+        id: 800001,
+        tx_ref: flwTxRef,
+        status: 'successful',
+        amount: 75,
+        currency: 'USD',
+        payment_type: 'card'
+      }
+    });
+
+    const hash = createFlutterwaveHash();
+    const webhookResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/flutterwave',
+      headers: jsonHeaders(webhookPayload, { 'verif-hash': hash }),
+      body: webhookPayload
+    });
+
+    assert.equal(webhookResponse.status, 202, `expected 202, got ${webhookResponse.status}: ${JSON.stringify(webhookResponse.json())}`);
+    assert.equal(webhookResponse.json().duplicate, false);
+
+    const updatedInvoice = await invoiceRepository.findByPaypalInvoiceId(flwTxRef);
+    assert.equal(updatedInvoice.status, 'PAID');
+    assert.equal(updatedInvoice.metadata.provider, 'flutterwave');
+
+    const user = await userRepository.findById('demo-user');
+    assert.ok(user.wallet.pendingBalanceCents >= 7500);
+
+    // Duplicate
+    const balanceBefore = user.wallet.pendingBalanceCents;
+    const dupResponse = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/flutterwave',
+      headers: jsonHeaders(webhookPayload, { 'verif-hash': hash }),
+      body: webhookPayload
+    });
+    assert.equal(dupResponse.status, 200);
+    assert.equal(dupResponse.json().duplicate, true);
+
+    const userAfterDup = await userRepository.findById('demo-user');
+    assert.equal(userAfterDup.wallet.pendingBalanceCents, balanceBefore);
+  });
+
+  test('Flutterwave webhook rejects wrong verif-hash with 400', async () => {
+    const webhookPayload = JSON.stringify({ event: 'charge.completed', data: { id: 1, tx_ref: 'x', status: 'successful' } });
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/flutterwave',
+      headers: jsonHeaders(webhookPayload, { 'verif-hash': 'wrong-hash' }),
+      body: webhookPayload
+    });
+    assert.equal(response.status, 400);
+  });
+
+  test('Wise ping webhook returns 200 without processing', async () => {
+    const pingPayload = JSON.stringify({ event_type: 'ping' });
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/wise',
+      headers: jsonHeaders(pingPayload),
+      body: pingPayload
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.json().ok, true);
   });
 });

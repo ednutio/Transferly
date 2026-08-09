@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Activity,
@@ -19,6 +19,7 @@ import {
   Layers3,
   LifeBuoy,
   LockKeyhole,
+  Maximize2,
   Plus,
   Receipt,
   RefreshCw,
@@ -37,22 +38,81 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import MiniAppShell from '../components/MiniAppShell';
-import MiniAppPointsWallet from '../components/MiniAppPointsWallet';
-import MiniAppReceiptStudio from '../components/MiniAppReceiptStudio';
-import MiniAppReceiptVault from '../components/MiniAppReceiptVault';
-import ProviderWorkspaceFoundation from '../components/ProviderWorkspaceFoundation';
+import { SessionHealthStrip, TelegramLaunchNotice } from '../components/miniapp/MiniAppSessionStatus';
 import ServiceLogo from '../components/ServiceLogo';
-import {
-  ActivitySection,
-  AnalyticsSection,
-  ClientsSection,
-  InvoicesSection,
-  NotificationsSection,
-  PayoutsSection,
-  ProviderCommandCenter,
-  RiskSection,
-  SecuritySection
-} from '../components/MiniAppFinanceSuite';
+// Lazy-load heavy miniapp sections and feature components for route-based code-splitting
+const MiniAppPointsWallet = lazy(() => import('../components/MiniAppPointsWallet'));
+const MiniAppReceiptStudio = lazy(() => import('../components/MiniAppReceiptStudio'));
+const MiniAppReceiptVault = lazy(() => import('../components/MiniAppReceiptVault'));
+const ProviderWorkspaceFoundation = lazy(() => import('../components/ProviderWorkspaceFoundation'));
+
+// Named exports from MiniAppFinanceSuite are lazy-wrapped so each section becomes a separate chunk
+const ActivitySection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.ActivitySection })));
+const AnalyticsSection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.AnalyticsSection })));
+const ClientsSection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.ClientsSection })));
+const InvoicesSection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.InvoicesSection })));
+const NotificationsSection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.NotificationsSection })));
+const PayoutsSection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.PayoutsSection })));
+const ProviderCommandCenter = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.ProviderCommandCenter })));
+const RiskSection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.RiskSection })));
+const SecuritySection = lazy(() => import('../components/MiniAppFinanceSuite').then((m) => ({ default: m.SecuritySection })));
+
+// Loading fallbacks
+import LoadingFallback from '../components/ui/LoadingFallback';
+
+// Prefetch helpers: dynamically import chunks on demand (hover or programmatic prefetch)
+let _financePrefetched = false;
+let _providerPrefetched = false;
+
+function isConnectionFastEnough() {
+  try {
+    const nav = navigator && (navigator.connection || navigator.mozConnection || navigator.webkitConnection);
+    if (!nav) return true; // unknown, allow
+    const effective = nav.effectiveType || '';
+    // effectiveType values: 'slow-2g', '2g', '3g', '4g'
+    return !/^(slow-2g|2g)$/.test(effective);
+  } catch (e) {
+    return true;
+  }
+}
+
+function prefetchProviderWorkspace() {
+  if (!isConnectionFastEnough() || _providerPrefetched) return;
+  _providerPrefetched = true;
+  import('../components/ProviderWorkspaceFoundation');
+  import('../components/MiniAppFinanceSuite').then((m) => m.ProviderCommandCenter && m.ProviderCommandCenter);
+}
+
+function prefetchFinanceSections() {
+  if (!isConnectionFastEnough() || _financePrefetched) return;
+  _financePrefetched = true;
+  import('../components/MiniAppFinanceSuite');
+}
+
+// IntersectionObserver-based prefetch for in-viewport links (improves mobile/keyboard coverage)
+function setupPrefetchOnViewport(root = document) {
+  if (typeof IntersectionObserver === 'undefined') return () => {};
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        const el = entry.target;
+        const prefetch = el.getAttribute && el.getAttribute('data-prefetch');
+        if (!prefetch) return;
+        if (prefetch === 'finance') prefetchFinanceSections();
+        if (prefetch === 'provider') prefetchProviderWorkspace();
+        observer.unobserve(el);
+      });
+    },
+    { rootMargin: '300px' }
+  );
+
+  const els = Array.from(root.querySelectorAll('[data-prefetch]'));
+  els.forEach((el) => observer.observe(el));
+
+  return () => observer.disconnect();
+}
+
 import { useAppContext } from '../context/AppContext';
 import { useTelegramMiniApp } from '../context/TelegramMiniAppContext';
 import {
@@ -64,10 +124,46 @@ import {
   getServicePreview
 } from '../lib/servicesCatalog';
 import {
+  getServiceStatusLabel,
+  isServiceAvailable,
+  isServiceLaunchable
+} from '../lib/serviceCatalogueContract';
+import {
   getProviderWorkspaceRoute,
   isProviderLaneSupported,
   isProviderManifestSlug
 } from '../lib/providerManifests';
+import {
+  paypalOperationTabs,
+  paypalSendNavigationTabs,
+  paypalWalletActivityRows,
+  paypalWalletCreateItems,
+  paypalWalletDeveloperTasks,
+  paypalWalletFooterLinks,
+  paypalWalletLanguageLinks,
+  paypalWalletMailTasks,
+  paypalWalletMenuItems,
+  paypalWalletMenuPanels,
+  paypalWalletPerformanceCards,
+  paypalWalletQuickAccessItems
+} from '../components/providers/paypalWalletConfig';
+import {
+  paypalSandboxApiChecks,
+  paypalSandboxInvoices,
+  paypalSandboxPayoutBatches,
+  paypalSandboxPayoutFaqs,
+  paypalSandboxSenderAccount,
+  paypalSandboxTimeline,
+  paypalSandboxTransactions
+} from '../lib/paypalSandboxFixtures';
+import {
+  createPayPalSandboxReference,
+  downloadBlob,
+  downloadPaymentConfirmationImage,
+  downloadPaymentConfirmationPdf,
+  findPayPalSandboxRecipient,
+  formatPayPalCurrency
+} from '../lib/paypalSandboxExport';
 
 const sectionMeta = {
   home: {
@@ -143,8 +239,6 @@ const sectionMeta = {
     subtitle: 'Preferences and safety'
   }
 };
-
-const paypalLegacyServiceSubpages = new Set(['payment-links', 'mail', 'settings']);
 
 const startParamSections = {
   generate: 'studio',
@@ -224,525 +318,12 @@ const miniAppServiceHighlights = dashboardPreviewSlugs
 
 const miniAppServiceCategories = [
   { title: 'Provider Workspaces', slugs: ['paypal', 'stripe', 'wise', 'paystack', 'flutterwave', 'crypto'] },
-  { title: 'Premium Articles', slugs: ['articles'] },
-  { title: 'Data Generator', slugs: ['faker-data'] },
-  { title: 'Bank Slips', slugs: ['opay', 'kuda', 'palmpay'] },
-  { title: 'Flash Emails', slugs: ['binance', 'bybit', 'coinbase', 'paypal', 'crypto-com', 'wise', 'cash-app', 'zelle', 'venmo', 'trust-wallet', 'gcash'] },
-  { title: 'Crypto Receipts', slugs: ['crypto-receipts'] },
-  { title: 'Support Pages', slugs: ['support-sites'] },
-  { title: 'Security Center', slugs: ['pass-clone'] },
-  { title: 'Wallet Tracker', slugs: ['wallet-tracker'] },
-  { title: 'QR Code Generator', slugs: ['qr-code'] },
-  { title: 'Link Shortener', slugs: ['link-shortener'] },
-  { title: 'Scripts', slugs: ['investinnova'], action: 'View Purchases', featured: true }
+  { title: 'Transaction Records', slugs: ['transaction-record', 'crypto-receipts'] },
+  { title: 'Operations', slugs: ['ai-reply', 'articles'] },
+  { title: 'Sandbox Tools', slugs: ['faker-data'] }
 ];
 
-const miniAppMailServiceSlugs = new Set([
-  'binance',
-  'bybit',
-  'coinbase',
-  'paypal',
-  'crypto-com',
-  'wise',
-  'cash-app',
-  'zelle',
-  'venmo',
-  'trust-wallet',
-  'gcash'
-]);
-
-const paypalWalletQuickAccessItems = [
-  {
-    label: 'Business Tools',
-    to: '/miniapp/services/paypal/overview',
-    icon: Layers3
-  },
-  {
-    label: 'Invoicing',
-    to: '/miniapp/services/paypal/invoices',
-    icon: Receipt
-  },
-  {
-    label: 'Request money',
-    to: '/miniapp/services/paypal/mail',
-    icon: CreditCard
-  },
-  {
-    label: 'Send money',
-    to: '/miniapp/services/paypal/payouts',
-    icon: Send
-  },
-  {
-    label: 'PayPal.Me',
-    to: '/miniapp/services/paypal/settings',
-    icon: UserRound
-  },
-  {
-    label: 'PayPal Checkout',
-    to: '/miniapp/services/paypal/developer',
-    icon: ShieldCheck
-  },
-  {
-    label: 'PayPal Working Capital',
-    to: '/miniapp/wallet?service=paypal',
-    icon: WalletCards
-  },
-  {
-    label: 'Payment Links & Buttons',
-    to: '/miniapp/services/paypal/payment-links',
-    icon: Copy
-  },
-  {
-    label: 'Business Debit Card',
-    to: '/miniapp/wallet?service=paypal',
-    icon: CreditCard
-  },
-  {
-    label: 'Store Sync',
-    to: '/miniapp/services/paypal/activity',
-    icon: History
-  }
-];
-
-const paypalWalletMailTasks = [
-  {
-    label: 'Custom Mail',
-    body: 'Build PayPal flash mail with custom recipient, amount, note, and delivery context.',
-    to: '/miniapp/services/paypal/mail?mode=custom-mail',
-    icon: FileText,
-    badge: 'Flash'
-  },
-  {
-    label: 'Deposit Mail',
-    body: 'Prepare a deposit notification path with PayPal-specific payment and funding fields.',
-    to: '/miniapp/services/paypal/mail?mode=deposit-mail',
-    icon: CreditCard,
-    badge: 'Deposit'
-  },
-  {
-    label: 'Mail History',
-    body: 'Search, duplicate, and export PayPal mail records from the Transferly vault.',
-    to: '/miniapp/vault?service=paypal',
-    icon: History,
-    badge: 'Vault'
-  },
-  {
-    label: 'Open PayPal provider workspace',
-    body: 'Review PayPal provider health, webhook events, invoices, payouts, and recovery actions.',
-    to: '/miniapp/services/paypal/overview',
-    icon: ShieldCheck,
-    badge: 'Ops'
-  }
-];
-
-const paypalWalletPerformanceCards = [
-  { label: 'Total sales volume', value: '$11,500.00', trend: '+12%', to: '/miniapp/analytics?provider=paypal&metric=sales-volume' },
-  { label: 'Average order value', value: '$287.50', trend: '+4%', to: '/miniapp/analytics?provider=paypal&metric=orders' },
-  { label: 'Total customers', value: '42', trend: '+8', to: '/miniapp/analytics?provider=paypal&metric=customers' },
-  { label: 'Total sales count', value: '40', trend: '+6', to: '/miniapp/analytics?provider=paypal&metric=sales-count' }
-];
-
-const paypalWalletActivityRows = [
-  { id: 'act-1000', date: '5/14/26, 4:00 PM', type: 'Payment to', name: 'Customer account', amount: '$1,000.00 USD', status: 'Completed', category: 'payments', note: 'Payment link checkout captured and available in balance.' },
-  { id: 'act-550', date: '5/4/26, 7:23 AM', type: 'Payment to', name: 'Recipient account', amount: '$550.00 USD', status: 'Pending', category: 'payments', note: 'Recipient payment is being reviewed before release.' },
-  { id: 'act-withdraw-500', date: '5/4/26, 7:01 AM', type: 'Withdraw from', name: 'Bank Account', amount: '$500.00 USD', status: 'Completed', category: 'bank', note: 'Bank withdrawal settled to the linked operating account.' },
-  { id: 'act-transfer-500', date: '5/4/26, 7:00 AM', type: 'Transfer to', name: 'Bank Account', amount: '$500.00 USD', status: 'Completed', category: 'bank', note: 'Balance transfer created from the wallet dashboard.' }
-];
-
-const paypalWalletDeveloperTasks = [
-  { label: 'API credentials', to: '/miniapp/services/paypal/developer', detail: 'Client status and setup checks' },
-  { label: 'Webhooks', to: '/miniapp/services/paypal/developer', detail: 'Delivery health, replay, and dead-letter recovery' },
-  { label: 'Invoices', to: '/miniapp/services/paypal/invoices', detail: 'Create, remind, and reconcile PayPal invoices' },
-  { label: 'Payouts', to: '/miniapp/services/paypal/payouts', detail: 'Review and release payout requests' }
-];
-
-const paypalWalletMenuItems = [
-  { label: 'Home', to: '/miniapp/services/paypal/overview', icon: Gauge },
-  { label: 'Activity', to: '/miniapp/services/paypal/activity', icon: Activity, hasPanel: true },
-  { label: 'Sales', to: '/miniapp/services/paypal/activity', icon: BarChart3, hasPanel: true },
-  { label: 'Finance', to: '/miniapp/wallet?service=paypal', icon: WalletCards, hasPanel: true },
-  { label: 'Operations', to: '/miniapp/services/paypal/settings', icon: ShieldCheck, hasPanel: true },
-  { label: 'Pay & Get Paid', to: '/miniapp/services/paypal/payment-links', icon: Send, hasPanel: true },
-  { label: 'Business Tools', to: '/miniapp/services/paypal/overview', icon: Sparkles },
-  { label: 'Developer', to: '/miniapp/services/paypal/developer', icon: ShieldCheck },
-  { label: 'Profile', to: '/miniapp/profile', icon: UserRound },
-  { label: 'Settings', to: '/miniapp/services/paypal/settings', icon: Settings },
-  { label: 'Message Center (0)', to: '/miniapp/services/paypal/activity', icon: Bell },
-  { label: 'Help', to: '/miniapp/support', icon: LifeBuoy },
-  { label: 'Log out', to: '/miniapp', icon: ArrowLeft }
-];
-
-const paypalWalletMenuPanels = {
-  Activity: [
-    { label: 'All transactions', to: '/miniapp/services/paypal/activity' },
-    { label: 'Statements', to: '/miniapp/services/paypal/activity?view=statements' },
-    { label: 'Disputes', to: '/miniapp/services/paypal/activity?view=disputes' }
-  ],
-  Sales: [
-    { label: 'Sales insights', to: '/miniapp/services/paypal/activity?view=sales' },
-    { label: 'Customer list', to: '/miniapp/clients?provider=paypal' },
-    { label: 'Reports', to: '/miniapp/analytics?provider=paypal&view=sales' }
-  ],
-  Finance: [
-    { label: 'Balance', to: '/miniapp/services/paypal/overview' },
-    { label: 'Banks and cards', to: '/miniapp/wallet?service=paypal' },
-    { label: 'Currencies', to: '/miniapp/ops?provider=paypal' }
-  ],
-  Operations: [
-    { label: 'Business setup', to: '/miniapp/services/paypal/settings' },
-    { label: 'Provider health', to: '/miniapp/services/paypal/developer' },
-    { label: 'Security checks', to: '/miniapp/security?provider=paypal' }
-  ],
-  'Pay & Get Paid': [
-    { label: 'Create an Invoice', to: '/miniapp/services/paypal/invoices?action=create' },
-    { label: 'Request Money', to: '/miniapp/services/paypal/mail?mode=custom-mail' },
-    { label: 'PayPal.Me', to: '/miniapp/services/paypal/payment-links?type=paypal-me' },
-    { label: 'QR Code', to: '/miniapp/services/paypal/payment-links?format=qr' },
-    { label: 'Virtual Terminal', to: '/miniapp/ops?provider=paypal&tool=terminal' },
-    { label: 'Payment Links and Buttons', to: '/miniapp/services/paypal/payment-links' },
-    { label: 'Shopping Cart Buttons', to: '/miniapp/services/paypal/payment-links?type=cart' },
-    { label: 'Send Money', to: '/miniapp/services/paypal/payouts' },
-    { label: 'Payouts', to: '/miniapp/services/paypal/payouts' },
-    { label: 'Payment links', to: '/miniapp/services/paypal/payment-links' },
-    { label: 'Custom mail', to: '/miniapp/services/paypal/mail?mode=custom-mail' },
-    { label: 'Deposit mail', to: '/miniapp/services/paypal/mail?mode=deposit-mail' }
-  ]
-};
-
-const paypalWalletCreateItems = [
-  { label: 'P2P Request', to: '/miniapp/services/paypal/mail?mode=custom-mail', icon: UserRound },
-  { label: 'Invoice', to: '/miniapp/services/paypal/invoices', icon: Receipt },
-  { label: 'Payment Link or Button', to: '/miniapp/services/paypal/payment-links', icon: Copy },
-  { label: 'QR Code', to: '/miniapp/services/paypal/payment-links?format=qr', icon: Smartphone },
-  { label: 'P2P Payment', to: '/miniapp/services/paypal/payouts', icon: Send },
-  { label: 'Transfer to Bank', to: '/miniapp/wallet?service=paypal', icon: CreditCard }
-];
-
-const paypalWalletFooterLinks = [
-  'Help',
-  'Contact',
-  'Sitemap',
-  'Fees',
-  'Security',
-  'About',
-  'Developers',
-  'Partners'
-];
-
-const paypalWalletLanguageLinks = ['English'];
-
-const paypalSandboxSenderAccount = {
-  name: 'Transferly Business Account',
-  email: 'merchant@transferly.test',
-  accountId: 'PAYPAL-BUSINESS-771904',
-  country: 'United States',
-  accountType: 'Business Account',
-  fundingSource: 'PayPal balance',
-  balance: 5000
-};
-
-const paypalSandboxRecipients = [
-  {
-    email: 'sb-buyer@personal.paypal.com',
-    name: 'Sandbox Personal Buyer',
-    accountId: 'PAYPAL-PERSONAL-548219',
-    country: 'United States',
-    accountType: 'Personal Account',
-    status: 'Verified',
-    route: 'PayPal balance eligible'
-  },
-  {
-    email: 'recipient@example.com',
-    name: 'Recipient Account',
-    accountId: 'PAYPAL-BUSINESS-302144',
-    country: 'United Kingdom',
-    accountType: 'Business Account',
-    status: 'Verified',
-    route: 'Instant sandbox payout'
-  },
-  {
-    email: 'buyer@example.com',
-    name: 'Customer Account',
-    accountId: 'PAYPAL-PERSONAL-884201',
-    country: 'United States',
-    accountType: 'Personal Account',
-    status: 'Verified',
-    route: 'Invoice and goods payment eligible'
-  }
-];
-
-const paypalSandboxInvoices = [
-  {
-    id: 'INV2-PAYP-1001',
-    customer: 'Customer Account',
-    email: 'buyer@example.com',
-    amount: 150,
-    currency: 'USD',
-    status: 'Sent',
-    due: 'Jun 12, 2026',
-    reference: 'INV-1001'
-  },
-  {
-    id: 'INV2-PAYP-1002',
-    customer: 'Recipient Account',
-    email: 'recipient@example.com',
-    amount: 550,
-    currency: 'USD',
-    status: 'Paid',
-    due: 'Jun 02, 2026',
-    reference: 'INV-1002'
-  },
-  {
-    id: 'INV2-PAYP-1003',
-    customer: 'Sandbox Personal Buyer',
-    email: 'sb-buyer@personal.paypal.com',
-    amount: 75,
-    currency: 'USD',
-    status: 'Draft',
-    due: 'Jun 18, 2026',
-    reference: 'INV-1003'
-  }
-];
-
-const paypalSandboxPayoutBatches = [
-  {
-    id: 'BATCH-PAYPAL-783912',
-    senderBatchId: 'batch_1001',
-    receiver: 'recipient@example.com',
-    amount: 75,
-    currency: 'USD',
-    batchStatus: 'Processing',
-    itemStatus: 'Pending',
-    itemId: 'ITEM-PAYPAL-48102'
-  },
-  {
-    id: 'BATCH-PAYPAL-903455',
-    senderBatchId: 'batch_1002',
-    receiver: 'sb-buyer@personal.paypal.com',
-    amount: 125,
-    currency: 'USD',
-    batchStatus: 'Success',
-    itemStatus: 'Completed',
-    itemId: 'ITEM-PAYPAL-90211'
-  }
-];
-
-const paypalOperationTabs = [
-  { id: 'send', label: 'Send payment', icon: Send },
-  { id: 'invoices', label: 'Invoices', icon: Receipt },
-  { id: 'payouts', label: 'Payouts', icon: CreditCard },
-  { id: 'tracking', label: 'Track', icon: Search }
-];
-
-const paypalSandboxTimeline = [
-  { label: 'Created', detail: 'Payment object created from the wallet service page.' },
-  { label: 'Recipient validated', detail: 'Recipient details matched through the sandbox account directory.' },
-  { label: 'Funding checked', detail: 'Sender balance and payout route passed sandbox validation.' },
-  { label: 'Payment completed', detail: 'Sandbox transaction confirmation generated for testing.' }
-];
-
-const paypalSandboxApiChecks = [
-  { label: 'OAuth token', detail: 'Client credentials requested from the PayPal Sandbox API.', status: 'Ready' },
-  { label: 'Invoices API', detail: 'Draft and send calls use /v2/invoicing/invoices.', status: 'Configured' },
-  { label: 'Payouts API', detail: 'Batch and item status calls use /v1/payments/payouts.', status: 'Configured' },
-  { label: 'Webhook verification', detail: 'Events require PayPal transmission headers and webhook ID.', status: 'Protected' }
-];
-
-const paypalSendNavigationTabs = ['Send', 'Request', 'Contacts', 'Pools', 'More'];
-
-const paypalSandboxPayoutFaqs = [
-  ['How do payout files work?', 'Upload a sandbox CSV or TXT with recipient email, amount, currency, and note columns.'],
-  ['When can I continue?', 'The acknowledgement is required before submitting the sandbox payout batch.'],
-  ['How are payout records tracked?', 'Batch IDs and item IDs are stored with their sandbox status for later lookup.']
-];
-
-const paypalSandboxTransactions = [
-  {
-    id: 'PAYPAL-TXN-1001',
-    date: 'Jun 5, 2026, 10:24 AM',
-    type: 'Payment sent',
-    party: 'Sandbox Personal Buyer',
-    email: 'sb-buyer@personal.paypal.com',
-    amount: -125,
-    currency: 'USD',
-    status: 'Completed',
-    reference: 'REF-PAYPAL-1001',
-    source: 'Payouts API',
-    details: 'Sandbox payment completed with zero fee.'
-  },
-  {
-    id: 'PAYPAL-TXN-1002',
-    date: 'Jun 5, 2026, 9:10 AM',
-    type: 'Invoice paid',
-    party: 'Customer Account',
-    email: 'buyer@example.com',
-    amount: 150,
-    currency: 'USD',
-    status: 'Completed',
-    reference: 'INV2-PAYP-1001',
-    source: 'Invoicing API',
-    details: 'Sandbox invoice payment matched to recipient_view_url.'
-  },
-  {
-    id: 'PAYPAL-TXN-1003',
-    date: 'Jun 4, 2026, 4:42 PM',
-    type: 'Payout item',
-    party: 'Recipient Account',
-    email: 'recipient@example.com',
-    amount: -75,
-    currency: 'USD',
-    status: 'Pending',
-    reference: 'ITEM-PAYPAL-48102',
-    source: 'Payouts item API',
-    details: 'Sandbox payout item remains pending until the batch processor completes.'
-  }
-];
-
-function formatPayPalCurrency(value, currency = 'USD') {
-  const numericValue = Number(value || 0);
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: 2
-  }).format(Number.isFinite(numericValue) ? numericValue : 0);
-}
-
-function findPayPalSandboxRecipient(email) {
-  const normalizedEmail = email.trim().toLowerCase();
-  return paypalSandboxRecipients.find((recipient) => recipient.email.toLowerCase() === normalizedEmail) || null;
-}
-
-function createPayPalSandboxReference(prefix) {
-  const stamp = Date.now().toString(36).toUpperCase();
-  const suffix = Math.random().toString(36).slice(2, 8).toUpperCase();
-  return `${prefix}-${stamp}-${suffix}`;
-}
-
-function escapePdfText(value) {
-  return String(value ?? '')
-    .replace(/\\/g, '\\\\')
-    .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)');
-}
-
-function buildPaymentConfirmationPdf(payment) {
-  const lines = [
-    'Payment Confirmation',
-    'Sandbox / Test Payment Confirmation',
-    'Business Account',
-    `Account type: ${payment.sender.accountType || 'Business Account'}`,
-    `Status: ${payment.status}`,
-    `Transaction ID: ${payment.transactionId}`,
-    `Date/time: ${payment.createdAt}`,
-    `Sender: ${payment.sender.name} (${payment.sender.email})`,
-    `Receiver: ${payment.receiver.name} (${payment.receiver.email})`,
-    `Amount: ${formatPayPalCurrency(payment.amount, payment.currency)} ${payment.currency}`,
-    `Reference: ${payment.reference}`,
-    `Payout batch ID: ${payment.payoutBatchId}`,
-    `Payout item ID: ${payment.payoutItemId}`,
-    'Environment: PayPal Sandbox / test money only'
-  ];
-  const content = lines
-    .map((line, index) => {
-      const size = index === 0 ? 22 : index === 1 ? 14 : 11;
-      const y = 760 - index * 28;
-      return `BT /F1 ${size} Tf 54 ${y} Td (${escapePdfText(line)}) Tj ET`;
-    })
-    .join('\n');
-  const objects = [
-    '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
-    '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
-    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj',
-    '4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj',
-    `5 0 obj << /Length ${content.length} >> stream\n${content}\nendstream endobj`
-  ];
-  let pdf = '%PDF-1.4\n';
-  const offsets = [0];
-  objects.forEach((object) => {
-    offsets.push(pdf.length);
-    pdf += `${object}\n`;
-  });
-  const xrefStart = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  offsets.slice(1).forEach((offset) => {
-    pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
-  });
-  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
-  return new Blob([pdf], { type: 'application/pdf' });
-}
-
-function downloadBlob(blob, filename) {
-  const url = window.URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.URL.revokeObjectURL(url);
-}
-
-function downloadPaymentConfirmationPdf(payment) {
-  downloadBlob(buildPaymentConfirmationPdf(payment), `${payment.transactionId}-sandbox-payment-confirmation.pdf`);
-}
-
-function downloadPaymentConfirmationImage(payment) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1400;
-  canvas.height = 900;
-  const context = canvas.getContext('2d');
-
-  if (!context) {
-    return;
-  }
-
-  context.fillStyle = '#ffffff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = '#f7f9fa';
-  context.fillRect(48, 48, canvas.width - 96, canvas.height - 96);
-  context.strokeStyle = '#d6d9dc';
-  context.lineWidth = 3;
-  context.strokeRect(48, 48, canvas.width - 96, canvas.height - 96);
-  context.fillStyle = '#003087';
-  context.font = '700 46px Arial';
-  context.fillText('Payment Confirmation', 92, 135);
-  context.fillStyle = '#8f2b0f';
-  context.font = '700 28px Arial';
-  context.fillText('Sandbox / Test Payment Confirmation', 92, 190);
-  context.fillStyle = '#003087';
-  context.font = '700 24px Arial';
-  context.fillText('Business Account', 92, 235);
-  context.fillStyle = '#0c0c0d';
-  context.font = '700 30px Arial';
-  context.fillText(`${formatPayPalCurrency(payment.amount, payment.currency)} ${payment.currency}`, 92, 300);
-  context.font = '600 24px Arial';
-
-  [
-    ['Confirmation type', 'Payment Confirmation'],
-    ['Account type', payment.sender.accountType || 'Business Account'],
-    ['Status', payment.status],
-    ['Transaction ID', payment.transactionId],
-    ['Date/time', payment.createdAt],
-    ['Sender', `${payment.sender.name} (${payment.sender.email})`],
-    ['Receiver', `${payment.receiver.name} (${payment.receiver.email})`],
-    ['Reference', payment.reference],
-    ['Payout batch ID', payment.payoutBatchId],
-    ['Payout item ID', payment.payoutItemId],
-    ['Environment', 'PayPal Sandbox / test money only']
-  ].forEach(([label, value], index) => {
-    const y = 370 + index * 46;
-    context.fillStyle = '#687173';
-    context.fillText(label, 92, y);
-    context.fillStyle = '#0c0c0d';
-    context.fillText(value, 420, y);
-  });
-
-  canvas.toBlob((blob) => {
-    if (blob) {
-      downloadBlob(blob, `${payment.transactionId}-sandbox-payment-confirmation.png`);
-    }
-  }, 'image/png');
-}
+const miniAppMailServiceSlugs = new Set();
 
 const launchSteps = [
   {
@@ -764,18 +345,18 @@ const launchSteps = [
 
 const marketplaceLanes = [
   {
-    title: 'Verified Wallets',
-    body: 'Opay, Kuda, and Palmpay wallet-record flows with guided detail capture and point-aware generation.',
-    to: '/miniapp/studio',
-    icon: WalletCards,
+    title: 'Verified Transaction Records',
+    body: 'Review auditable records backed by persisted Transferly activity instead of arbitrary payment claims.',
+    to: '/miniapp/services/transaction-record',
+    icon: FileText,
     badge: 'Records'
   },
   {
-    title: 'Verified Notifications',
-    body: 'Provider-styled notification receipts for PayPal, Binance, Bybit, Coinbase, Cash App, Zelle, Venmo, Trust Wallet, and GCash.',
-    to: '/miniapp/studio',
-    icon: Bell,
-    badge: 'Receipts'
+    title: 'Sandbox Test Data',
+    body: 'Generate permanently marked test data for demos, QA, support rehearsals, and operator training.',
+    to: '/miniapp/studio?service=faker-data',
+    icon: CheckCircle2,
+    badge: 'Sandbox'
   },
   {
     title: 'Receipt Vault',
@@ -806,32 +387,32 @@ const marketplaceLanes = [
     badge: 'Ops'
   },
   {
-    title: 'Payment QR',
-    body: 'Prepare mobile-first payment QR and studio launch flows for fast customer collection workflows.',
-    to: '/miniapp/studio',
+    title: 'Order History',
+    body: 'Review point reservations, processing state, release history, and failed order attempts.',
+    to: '/miniapp/orders',
     icon: CreditCard,
-    badge: 'Collect'
+    badge: 'Orders'
   },
   {
-    title: 'Payment Links',
-    body: 'Track payment-link activity and shorten customer-facing flows from the unified activity timeline.',
+    title: 'Activity Timeline',
+    body: 'Track provider and order activity from the unified operational timeline.',
     to: '/miniapp/activity',
-    icon: Copy,
-    badge: 'Links'
+    icon: Activity,
+    badge: 'Events'
   },
   {
-    title: 'Template Marketplace',
-    body: 'Surface premium workflow templates and reusable operator playbooks for repeatable service delivery.',
-    to: '/miniapp/services',
+    title: 'Knowledge Library',
+    body: 'Open operational playbooks for provider setup, support handling, and release procedures.',
+    to: '/miniapp/services/articles',
     icon: Star,
-    badge: 'Premium'
+    badge: 'Guides'
   },
   {
-    title: 'Sandbox Test Data',
-    body: 'Generate clearly marked sandbox data for demos, QA, support rehearsals, and safe operator training.',
+    title: 'Provider Workspaces',
+    body: 'Open supported provider lanes for invoices, payouts, balance review, and operational status.',
     to: '/miniapp/services',
-    icon: CheckCircle2,
-    badge: 'Sandbox'
+    icon: WalletCards,
+    badge: 'Providers'
   }
 ];
 
@@ -1073,6 +654,8 @@ function ProviderDock() {
           <Link
             key={provider.slug}
             to={getProviderWorkspaceRoute(provider.slug)}
+            onMouseEnter={prefetchProviderWorkspace}
+            onFocus={prefetchProviderWorkspace}
             className="rounded-[24px] bg-[var(--tg-secondary-bg-color)] p-4 transition active:scale-[0.99]"
           >
             <div className="flex items-center justify-between gap-3">
@@ -1138,11 +721,11 @@ function MarketplaceBoard() {
 }
 
 function getMiniAppServiceTarget(service) {
-  if (!service || service.status === 'comingSoon') {
+  if (!service) {
     return '/miniapp/services';
   }
 
-  if (isProviderManifestSlug(service.slug)) {
+  if (isServiceAvailable(service) && isProviderManifestSlug(service.slug)) {
     return getProviderWorkspaceRoute(service.slug);
   }
 
@@ -1150,8 +733,12 @@ function getMiniAppServiceTarget(service) {
 }
 
 function getMiniAppLaunchTarget(service) {
-  if (!service || service.status === 'comingSoon') {
+  if (!service) {
     return '/miniapp/services';
+  }
+
+  if (!isServiceLaunchable(service)) {
+    return `/miniapp/services/${service.slug}`;
   }
 
   if (isProviderManifestSlug(service.slug)) {
@@ -1221,10 +808,23 @@ function HeroPanel({ profile, telegram, receipts, topUpOrders }) {
     { label: 'Resolve', icon: ShieldCheck, active: telegram.available }
   ];
 
+  // Enable viewport-based prefetching on mount for better mobile/keyboard coverage.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    try {
+      const cleanup = setupPrefetchOnViewport(document);
+      return () => cleanup && cleanup();
+    } catch (e) {
+      // non-fatal: do not block render
+      // eslint-disable-next-line no-console
+      console.warn('Viewport prefetch setup failed', e);
+      return undefined;
+    }
+  }, []);
+
   return (
-    <section className="space-y-4 miniapp-enter">
+    <section className="space-y-5">
       <div className="miniapp-command-hero relative overflow-hidden rounded-[32px] border border-[var(--miniapp-border-color)] p-5 text-white shadow-[0_28px_80px_rgba(0,0,0,0.34)] sm:p-6">
-        <div className="pointer-events-none absolute -right-12 -top-20 h-52 w-52 rounded-full bg-white/10 blur-3xl" />
         <div className="pointer-events-none absolute bottom-0 left-1/2 h-px w-2/3 -translate-x-1/2 bg-gradient-to-r from-transparent via-white/30 to-transparent" />
 
         <div className="relative grid gap-6 lg:grid-cols-[minmax(0,1fr)_310px] lg:items-stretch">
@@ -1248,7 +848,10 @@ function HeroPanel({ profile, telegram, receipts, topUpOrders }) {
               </div>
               <Link
                 to="/miniapp/wallet"
-                className="miniapp-pressable inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-black text-[#15110f] shadow-[0_18px_44px_rgba(0,0,0,0.24)]"
+                data-prefetch="provider"
+                onMouseEnter={prefetchProviderWorkspace}
+                onFocus={prefetchProviderWorkspace}
+                className="miniapp-pressable inline-flex shrink-0 items-center justify-center gap-2 rounded-[8px] bg-[var(--tg-button-color)] px-5 py-3 text-sm font-black text-[var(--tg-button-text-color)] shadow-[0_18px_44px_rgba(0,0,0,0.24)]"
               >
                 <Zap size={17} />
                 Buy Points
@@ -1269,6 +872,9 @@ function HeroPanel({ profile, telegram, receipts, topUpOrders }) {
                   <Link
                     key={item.label}
                     to={item.to}
+                    onMouseEnter={prefetchFinanceSections}
+                    onFocus={prefetchFinanceSections}
+                    data-prefetch="finance"
                     className="miniapp-pressable rounded-[24px] border border-white/10 bg-white/[0.13] p-3 text-white backdrop-blur"
                   >
                     <Icon size={18} />
@@ -1296,7 +902,7 @@ function HeroPanel({ profile, telegram, receipts, topUpOrders }) {
                 const Icon = step.icon;
                 return (
                   <div key={step.label} className="flex items-center gap-3">
-                    <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[16px] ${step.active ? 'bg-white text-[#15110f]' : 'bg-white/10 text-white/52'}`}>
+                    <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] ${step.active ? 'bg-[var(--tg-button-color)] text-[var(--tg-button-text-color)]' : 'bg-white/10 text-white/52'}`}>
                       <Icon size={18} />
                     </span>
                     <span className="min-w-0 flex-1">
@@ -1354,7 +960,7 @@ function HeroPanel({ profile, telegram, receipts, topUpOrders }) {
 }
 
 function FeaturedStrip() {
-  const featured = ['ai-reply', 'articles', 'support-sites', 'opay']
+  const featured = ['ai-reply', 'articles', 'transaction-record', 'faker-data']
     .map((slug) => getServiceBySlug(slug))
     .filter(Boolean);
   const primary = featured[0];
@@ -1374,7 +980,7 @@ function FeaturedStrip() {
       </div>
       <Link
         to={getMiniAppServiceTarget(primary)}
-        className="group block overflow-hidden rounded-[30px] bg-[#2b211b] p-5 text-[var(--tg-text-color)] shadow-[0_18px_46px_rgba(0,0,0,0.24)] transition active:scale-[0.99]"
+        className="group block overflow-hidden rounded-[8px] border border-[var(--miniapp-border-color)] bg-[var(--tg-section-bg-color)] p-5 text-[var(--tg-text-color)] shadow-[0_18px_46px_rgba(0,0,0,0.24)] transition active:scale-[0.99]"
       >
         <div className="flex items-start justify-between gap-4">
           <ServiceLogo service={primary} size="lg" />
@@ -1405,27 +1011,81 @@ function FeaturedStrip() {
   );
 }
 
+function WorkspaceStatusStrip({ telegram, telegramAuthState, loading, paymentIssues = [] }) {
+  const viewport = telegram.viewport || {};
+  const mode = viewport.mode || telegram.displayMode || (telegram.available ? 'expanded' : 'browser');
+  const platform = viewport.platform || telegram.platform || 'browser';
+  const issueCount = Array.isArray(paymentIssues) ? paymentIssues.length : 0;
+  const items = [
+    {
+      label: 'Runtime',
+      value: telegram.available ? 'Telegram' : 'Preview',
+      detail: platform,
+      icon: Smartphone,
+      tone: telegram.available ? 'text-emerald-300' : 'text-amber-200'
+    },
+    {
+      label: 'Viewport',
+      value: mode,
+      detail: viewport.orientation || 'portrait',
+      icon: Maximize2,
+      tone: mode === 'fullscreen' ? 'text-emerald-300' : 'text-sky-200'
+    },
+    {
+      label: 'Session',
+      value: loading ? 'Loading' : telegramAuthState || 'preview',
+      detail: telegram.initData ? 'initData present' : 'fallback safe',
+      icon: ShieldCheck,
+      tone: telegramAuthState === 'failed' ? 'text-red-300' : 'text-emerald-300'
+    },
+    {
+      label: 'Alerts',
+      value: issueCount ? `${issueCount} issue${issueCount === 1 ? '' : 's'}` : 'Clear',
+      detail: issueCount ? 'Review ops' : 'No blocking alerts',
+      icon: Bell,
+      tone: issueCount ? 'text-amber-200' : 'text-emerald-300'
+    }
+  ];
+
+  return (
+    <section
+      className="rounded-[28px] border border-[var(--miniapp-border-color)] bg-[var(--miniapp-card-bg)] p-3 shadow-sm"
+      aria-label="Mini App workspace status"
+      data-testid="miniapp-workspace-status"
+    >
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {items.map((item) => {
+          const Icon = item.icon;
+          return (
+            <div key={item.label} className="flex min-w-0 items-center gap-3 rounded-[22px] bg-[var(--miniapp-panel-bg)] px-3 py-3">
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[16px] bg-[var(--miniapp-accent-soft)] ${item.tone}`}>
+                <Icon size={18} aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[10px] font-black uppercase tracking-[0.16em] text-[var(--miniapp-shell-text-muted)]">{item.label}</span>
+                <span className="block truncate text-sm font-black capitalize text-[var(--miniapp-shell-text)]">{item.value}</span>
+                <span className="block truncate text-[11px] font-bold text-[var(--miniapp-shell-text-muted)]">{item.detail}</span>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function AllServicesGrid() {
   const slugs = [
+    'transaction-record',
     'crypto-receipts',
     'paypal',
-    'kuda',
-    'cash-app',
-    'zelle',
-    'venmo',
-    'trust-wallet',
     'wise',
     'faker-data',
-    'wallet-tracker',
-    'binance',
-    'coinbase',
     'stripe',
     'paystack',
     'flutterwave',
     'crypto',
-    'opay',
-    'qr-code',
-    'link-shortener',
+    'ai-reply',
     'articles'
   ];
   const services = slugs.map((slug) => getServiceBySlug(slug)).filter(Boolean);
@@ -1455,17 +1115,17 @@ function AllServicesGrid() {
 }
 
 function ServiceCatalogTile({ service }) {
-  const soon = service.status === 'comingSoon';
+  const unavailable = !isServiceAvailable(service);
 
   return (
     <Link
       to={getMiniAppServiceTarget(service)}
-      className="relative flex min-h-[112px] flex-col items-center justify-center rounded-[22px] bg-[var(--tg-secondary-bg-color)] p-3 text-center text-[var(--tg-text-color)] transition hover:bg-[#241d18] active:scale-[0.98]"
-      aria-disabled={soon}
+      className="relative flex min-h-[112px] flex-col items-center justify-center rounded-[8px] border border-[var(--miniapp-border-color)] bg-[var(--tg-secondary-bg-color)] p-3 text-center text-[var(--tg-text-color)] transition hover:bg-[var(--tg-section-bg-color)] active:scale-[0.98]"
+      aria-disabled={unavailable}
     >
       {service.badge ? (
         <span className={`absolute right-2 top-2 rounded-full px-2 py-0.5 text-[8px] font-black uppercase tracking-[0.12em] ${
-          soon
+          unavailable
             ? 'bg-white/10 text-[var(--tg-hint-color)]'
             : 'bg-[color-mix(in_srgb,var(--tg-button-color)_18%,transparent)] text-[var(--tg-button-color)]'
         }`}>
@@ -1482,7 +1142,7 @@ function ScriptCatalogTile({ service }) {
   return (
     <Link
       to={getMiniAppServiceTarget(service)}
-      className="group block rounded-[24px] bg-[var(--tg-secondary-bg-color)] p-4 text-[var(--tg-text-color)] transition hover:bg-[#241d18] active:scale-[0.99]"
+      className="group block rounded-[8px] border border-[var(--miniapp-border-color)] bg-[var(--tg-secondary-bg-color)] p-4 text-[var(--tg-text-color)] transition hover:bg-[var(--tg-section-bg-color)] active:scale-[0.99]"
     >
       <div className="flex items-start gap-3">
         <ServiceLogo service={service} size="lg" />
@@ -1513,7 +1173,7 @@ function ServicesSection() {
       {aiReply ? (
         <Link
           to={getMiniAppServiceTarget(aiReply)}
-          className="group flex items-center gap-4 rounded-[30px] bg-[#2b211b] p-4 text-[var(--tg-text-color)] transition active:scale-[0.99]"
+          className="group flex items-center gap-4 rounded-[8px] border border-[var(--miniapp-border-color)] bg-[var(--tg-section-bg-color)] p-4 text-[var(--tg-text-color)] transition active:scale-[0.99]"
         >
           <ServiceLogo service={aiReply} size="lg" />
           <span className="min-w-0 flex-1">
@@ -3628,6 +3288,8 @@ function MiniAppMailServicePicker({ service }) {
         {showProviderLink ? (
           <Link
             to={providerTarget}
+            onMouseEnter={prefetchProviderWorkspace}
+            onFocus={prefetchProviderWorkspace}
             className="mt-5 inline-flex items-center justify-center gap-2 rounded-full bg-[var(--tg-button-color)] px-4 py-3 text-xs font-black text-[var(--tg-button-text-color)] transition active:scale-95"
           >
             Open {service.title} provider workspace
@@ -3682,7 +3344,8 @@ function MiniAppServiceDetail({ slug, profile, config }) {
   const points = Number(profile?.points || 0);
   const needsTopUp = estimatedCost !== null && points < estimatedCost;
   const launchTarget = getMiniAppLaunchTarget(service);
-  const isLive = service.status === 'available';
+  const isLaunchable = isServiceLaunchable(service);
+  const statusLabel = getServiceStatusLabel(service);
   const launchLabel = service.launchLabel || 'Open Service';
 
   return (
@@ -3709,7 +3372,7 @@ function MiniAppServiceDetail({ slug, profile, config }) {
         <h2 className="mt-3 text-3xl font-black tracking-[-0.05em] sm:text-4xl">{service.title}</h2>
         <p className="mt-3 max-w-2xl text-sm font-semibold leading-6 text-white/76">{service.description}</p>
         <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-          {isLive ? (
+          {isLaunchable ? (
             <Link
               to={launchTarget}
               className="inline-flex items-center justify-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-black text-[#17120e] transition active:scale-95"
@@ -3723,7 +3386,7 @@ function MiniAppServiceDetail({ slug, profile, config }) {
               disabled
               className="inline-flex items-center justify-center gap-2 rounded-full bg-white/15 px-5 py-3 text-sm font-black text-white/60"
             >
-              Coming Soon
+              {statusLabel}
             </button>
           )}
           {needsTopUp ? (
@@ -3742,7 +3405,7 @@ function MiniAppServiceDetail({ slug, profile, config }) {
         <section className="rounded-[26px] bg-[var(--tg-section-bg-color)] p-4 shadow-sm">
           <p className="text-[11px] font-black uppercase tracking-[0.16em] text-[var(--tg-hint-color)]">Status</p>
           <p className="mt-3 text-xl font-black tracking-[-0.035em] text-[var(--tg-text-color)]">
-            {isLive ? 'Available' : 'Coming soon'}
+            {statusLabel}
           </p>
         </section>
         <section className="rounded-[26px] bg-[var(--tg-section-bg-color)] p-4 shadow-sm">
@@ -3803,6 +3466,8 @@ function MiniAppServiceDetail({ slug, profile, config }) {
               <Link
                 key={related.slug}
                 to={getMiniAppServiceTarget(related)}
+                onMouseEnter={prefetchProviderWorkspace}
+                onFocus={prefetchProviderWorkspace}
                 className="rounded-[24px] bg-[var(--tg-section-bg-color)] p-3 text-center text-[var(--tg-text-color)] transition active:scale-[0.98]"
               >
                 <ServiceLogo service={related} size="md" className="mx-auto" />
@@ -3816,10 +3481,16 @@ function MiniAppServiceDetail({ slug, profile, config }) {
   );
 }
 
-function HomeSection({ profile, telegram, receipts, topUpOrders }) {
+function HomeSection({ profile, telegram, receipts, topUpOrders, paymentIssues, telegramAuthState, loading }) {
   return (
     <div className="space-y-5">
       <HeroPanel profile={profile} telegram={telegram} receipts={receipts} topUpOrders={topUpOrders} />
+      <WorkspaceStatusStrip
+        telegram={telegram}
+        telegramAuthState={telegramAuthState}
+        loading={loading}
+        paymentIssues={paymentIssues}
+      />
       <FeaturedStrip />
       <AllServicesGrid />
     </div>
@@ -4152,7 +3823,8 @@ function ProfileSection({ telegram, profile, user }) {
   const [activeTab, setActiveTab] = useState('Personal info');
   const referralCode = profile?.referral_code || 'Not assigned';
   const telegramName = [telegram.user?.first_name, telegram.user?.last_name].filter(Boolean).join(' ');
-  const displayName = telegramName || profile?.name || user?.name || 'Guest preview';
+  const telegramLaunchDetected = Boolean(telegram.available || telegram.initData);
+  const displayName = telegramName || profile?.name || user?.name || (telegramLaunchDetected ? 'Telegram user' : 'Guest preview');
   const initials = displayName
     .split(/\s+/)
     .filter(Boolean)
@@ -4537,165 +4209,6 @@ function SettingsSection({ telegram, profile, user }) {
   );
 }
 
-function TelegramLaunchNotice({ telegramAuthState }) {
-  const authFailed = telegramAuthState === 'failed';
-
-  return (
-    <section
-      aria-label="Telegram launch required"
-      className="overflow-hidden rounded-[30px] border border-[var(--tg-button-color)]/25 bg-[var(--tg-section-bg-color)] shadow-[0_18px_50px_rgba(15,23,42,0.12)]"
-    >
-      <div className="grid gap-4 p-5 sm:grid-cols-[1fr_auto] sm:items-center">
-        <div className="flex min-w-0 gap-4">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[18px] bg-[var(--tg-button-color)] text-[var(--tg-button-text-color)]">
-            <Bot size={22} />
-          </span>
-          <div className="min-w-0">
-            <p className="text-xs font-black uppercase tracking-[0.16em] text-[var(--tg-button-color)]">
-              Telegram required
-            </p>
-            <h2 className="mt-1 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">
-              Open Transferly from Telegram
-            </h2>
-            <p className="mt-2 max-w-2xl text-sm font-semibold leading-6 text-[var(--tg-subtitle-text-color)]">
-              {authFailed
-                ? 'Telegram sign-in could not be verified. Relaunch from the bot so orders, wallet actions, and receipts attach to your account.'
-                : 'Browser preview is available, but wallet actions, receipt history, and orders need a Telegram session from the bot.'}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2 sm:justify-end">
-          <a
-            href={TELEGRAM_BOT_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-button-color)] px-4 py-3 text-sm font-black text-[var(--tg-button-text-color)] transition active:scale-[0.98]"
-          >
-            Open in Telegram
-            <ArrowRight size={16} />
-          </a>
-          <Link
-            to="/miniapp/support?from=telegram-launch"
-            className="inline-flex items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-secondary-bg-color)] px-4 py-3 text-sm font-black text-[var(--tg-text-color)] transition active:scale-[0.98]"
-          >
-            Support
-            <LifeBuoy size={16} />
-          </Link>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function SessionHealthStrip({ telegram, telegramAuthState, loading, user, profile }) {
-  const points = Number(profile?.points || 0).toLocaleString();
-  const sessionLabel = (() => {
-    if (telegramAuthState === 'failed') {
-      return 'Verification failed';
-    }
-
-    if (telegramAuthState === 'authenticating' || (telegram.available && loading)) {
-      return 'Checking';
-    }
-
-    if (telegramAuthState === 'authenticated' && user?.id) {
-      return 'Verified';
-    }
-
-    if (telegram.available && !user?.id) {
-      return 'Link required';
-    }
-
-    return 'Preview mode';
-  })();
-
-  const sessionDetail = (() => {
-    if (telegramAuthState === 'failed') {
-      return 'Relaunch from the bot';
-    }
-
-    if (telegramAuthState === 'authenticating' || (telegram.available && loading)) {
-      return 'Validating launch data';
-    }
-
-    if (telegramAuthState === 'authenticated' && user?.id) {
-      return 'Account session active';
-    }
-
-    if (telegram.available) {
-      return 'Attach wallet session';
-    }
-
-    return 'Browser controls limited';
-  })();
-
-  const items = [
-    {
-      label: telegram.available ? 'Telegram launch' : 'Browser launch',
-      detail: telegram.available ? 'WebApp detected' : 'Open from Telegram',
-      icon: Bot,
-      tone: telegram.available ? 'success' : 'warn'
-    },
-    {
-      label: sessionLabel,
-      detail: sessionDetail,
-      icon: telegramAuthState === 'failed' ? AlertCircle : ShieldCheck,
-      tone: telegramAuthState === 'failed' ? 'danger' : user?.id ? 'success' : 'warn'
-    },
-    {
-      label: user?.id ? `${points} pts` : 'Wallet locked',
-      detail: user?.id ? 'Balance ready' : 'Session required',
-      icon: WalletCards,
-      tone: user?.id ? 'success' : 'warn'
-    },
-    {
-      label: loading ? 'Syncing' : user?.id ? 'Online' : 'Limited',
-      detail: loading ? 'Refreshing account' : user?.id ? 'API connected' : 'Read-only preview',
-      icon: loading ? Clock3 : CheckCircle2,
-      tone: user?.id ? 'success' : 'info'
-    }
-  ];
-
-  return (
-    <section
-      aria-label="Mini app session health"
-      className="rounded-[30px] bg-[var(--tg-section-bg-color)] p-4 shadow-sm"
-    >
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-xs font-black uppercase tracking-[0.16em] text-[var(--tg-hint-color)]">Session health</p>
-          <h2 className="mt-1 text-xl font-black text-[var(--tg-text-color)]">Wallet readiness</h2>
-        </div>
-        <Link
-          to="/miniapp/settings?from=session-health"
-          className="inline-flex items-center gap-2 rounded-full bg-[var(--tg-secondary-bg-color)] px-3 py-2 text-xs font-black text-[var(--tg-text-color)]"
-        >
-          Settings
-          <Settings size={14} />
-        </Link>
-      </div>
-      <div className="mt-4 grid gap-2 sm:grid-cols-4">
-        {items.map((item) => {
-          const Icon = item.icon;
-          const toneClass = item.tone === 'danger'
-            ? 'text-[var(--tg-destructive-text-color)]'
-            : item.tone === 'success'
-              ? 'text-[var(--tg-button-color)]'
-              : 'text-[var(--tg-hint-color)]';
-
-          return (
-            <div key={item.label} className="rounded-[22px] bg-[var(--tg-secondary-bg-color)] p-3">
-              <Icon className={toneClass} size={18} />
-              <p className="mt-3 text-sm font-black text-[var(--tg-text-color)]">{item.label}</p>
-              <p className="mt-1 text-xs font-bold text-[var(--tg-subtitle-text-color)]">{item.detail}</p>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 export default function MiniAppPage() {
   const {
     section: routeSection = '',
@@ -4740,14 +4253,20 @@ export default function MiniAppPage() {
     activeProviderLane &&
     isProviderManifestSlug(activeServiceSlug)
   );
-  const isLegacyPayPalSubpage = activeServiceSlug === 'paypal' && paypalLegacyServiceSubpages.has(activeProviderLane);
-  const isProviderWorkspaceRoute = isProviderLaneRoute && !isLegacyPayPalSubpage;
+  const isProviderWorkspaceRoute = isProviderLaneRoute;
   const activeService = activeServiceSlug ? getServiceBySlug(activeServiceSlug) : null;
   const isPayPalWalletService = activeSection === 'services' && activeServiceSlug === 'paypal' && !isProviderWorkspaceRoute;
   const meta = activeService
     ? { title: activeService.title, subtitle: 'Service details' }
     : sectionMeta[activeSection];
-  const showTelegramLaunchNotice = !loading && !user?.id && telegramAuthState !== 'authenticating';
+  const telegramLaunchDetected = Boolean(telegram.available || telegram.initData);
+  const hasVerifiedUser = Boolean(user?.id);
+  const authRetryVisible = telegramLaunchDetected && telegramAuthState === 'failed';
+  const showTelegramLaunchNotice = !loading &&
+    !hasVerifiedUser &&
+    telegramAuthState !== 'authenticating' &&
+    !authRetryVisible &&
+    (!telegramLaunchDetected || ['pending', 'unavailable'].includes(telegramAuthState));
 
   useEffect(() => {
     if (activeSection !== 'home' || !telegram.startParam) {
@@ -4798,30 +4317,92 @@ export default function MiniAppPage() {
           profile={profile}
         />
       ) : null}
-      {showTelegramLaunchNotice ? <TelegramLaunchNotice telegramAuthState={telegramAuthState} /> : null}
+      {showTelegramLaunchNotice ? (
+        <TelegramLaunchNotice telegramAuthState={telegramAuthState} botUrl={TELEGRAM_BOT_URL} />
+      ) : null}
       {activeSection === 'home' ? (
-        <HomeSection profile={profile} telegram={telegram} receipts={receipts} topUpOrders={topUpOrders} />
+        <HomeSection
+          profile={profile}
+          telegram={telegram}
+          receipts={receipts}
+          topUpOrders={topUpOrders}
+          paymentIssues={paymentIssues}
+          telegramAuthState={telegramAuthState}
+          loading={loading}
+        />
       ) : null}
       {activeSection === 'services' ? (
         activeServiceSlug
           ? isProviderWorkspaceRoute
-            ? <ProviderWorkspaceFoundation slug={activeServiceSlug} lane={activeProviderLane} />
+            ? (
+              <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+                <ProviderWorkspaceFoundation slug={activeServiceSlug} lane={activeProviderLane} />
+              </React.Suspense>
+            )
             : <MiniAppServiceDetail slug={activeServiceSlug} profile={profile} config={config} />
           : <ServicesSection />
       ) : null}
-      {activeSection === 'studio' ? <MiniAppReceiptStudio /> : null}
-      {activeSection === 'invoices' ? <InvoicesSection /> : null}
-      {activeSection === 'payouts' ? <PayoutsSection /> : null}
-      {activeSection === 'activity' ? <ActivitySection /> : null}
-      {activeSection === 'analytics' ? <AnalyticsSection /> : null}
-      {activeSection === 'notifications' ? <NotificationsSection /> : null}
-      {activeSection === 'clients' ? <ClientsSection /> : null}
-      {activeSection === 'risk' ? <RiskSection /> : null}
-      {activeSection === 'security' ? <SecuritySection /> : null}
-      {activeSection === 'vault' ? <MiniAppReceiptVault /> : null}
+      {activeSection === 'studio' ? (
+        <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+          <MiniAppReceiptStudio />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'invoices' ? (
+        <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+          <InvoicesSection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'payouts' ? (
+        <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+          <PayoutsSection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'activity' ? (
+        <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+          <ActivitySection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'analytics' ? (
+        <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+          <AnalyticsSection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'notifications' ? (
+        <React.Suspense fallback={<LoadingFallback variant="card" count={3} />}>
+          <NotificationsSection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'clients' ? (
+        <React.Suspense fallback={<LoadingFallback variant="card" count={4} />}>
+          <ClientsSection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'risk' ? (
+        <React.Suspense fallback={<LoadingFallback variant="card" count={3} />}>
+          <RiskSection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'security' ? (
+        <React.Suspense fallback={<LoadingFallback variant="card" count={2} />}>
+          <SecuritySection />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'vault' ? (
+        <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+          <MiniAppReceiptVault />
+        </React.Suspense>
+      ) : null}
       {activeSection === 'orders' ? <OrdersSection topUpOrders={topUpOrders} telegram={telegram} /> : null}
-      {activeSection === 'wallet' ? <MiniAppPointsWallet /> : null}
-      {activeSection === 'ops' ? <ProviderCommandCenter /> : null}
+      {activeSection === 'wallet' ? (
+        <React.Suspense fallback={<LoadingFallback variant="card" count={2} />}>
+          <MiniAppPointsWallet />
+        </React.Suspense>
+      ) : null}
+      {activeSection === 'ops' ? (
+        <React.Suspense fallback={<LoadingFallback variant="dashboard" />}>
+          <ProviderCommandCenter />
+        </React.Suspense>
+      ) : null}
       {activeSection === 'support' ? (
         <SupportSection
           telegram={telegram}

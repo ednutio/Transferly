@@ -24,9 +24,11 @@ const {
   getPaymentProviderBalanceController,
   getPaymentProviderInvoiceFeaturesController,
   getPaymentProviderController,
+  getAdminUserPointReconciliationController,
   getWebhookEventController,
   ignoreWebhookEventController,
   getQueueOverviewController,
+  getOperationalDiagnosticsController,
   listAdminInvoiceTemplatesController,
   listAdminInvoicesController,
   listAdminUsersController,
@@ -34,6 +36,7 @@ const {
   listDeadLetterJobsController,
   listPaymentOpsIssuesController,
   listPaymentProviderHealthController,
+  listPaymentProviderReadinessController,
   listPaymentProviderInvoiceFeaturesController,
   listPaymentProvidersController,
   listStripeConnectedAccountsController,
@@ -41,6 +44,7 @@ const {
   runPaymentReconciliationController,
   rejectPayoutController,
   recoverDeadLetterJobController,
+  reconcileAdminUserPointsController,
   refreshAdminInvoiceController,
   refreshStripeConnectedAccountController,
   resolvePaymentOpsIssueController,
@@ -54,7 +58,14 @@ const {
   updateAdminFaqController,
   updateAdminInvoiceTemplateController,
   updateAdminTestimonialController,
-  voidAdminInvoiceController
+  voidAdminInvoiceController,
+  getReconciliationTimelineController,
+  getReconciliationMismatchesController,
+  holdPayoutController,
+  unholdPayoutController,
+  assignRiskFlagController,
+  escalateRiskFlagController,
+  addRiskFlagNoteController
 } = require('../controllers/adminController');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { requireAdminActor } = require('../middleware/requireAdminActor');
@@ -63,7 +74,23 @@ const { requireIdempotencyKey } = require('../middleware/requireIdempotencyKey')
 const router = express.Router();
 
 router.get('/users', requireAdminActor, asyncHandler(listAdminUsersController));
-router.post('/users/:id/points', requireAdminActor, asyncHandler(adjustAdminUserPointsController));
+router.get(
+  '/users/:id/points/reconciliation',
+  requireAdminActor,
+  asyncHandler(getAdminUserPointReconciliationController)
+);
+router.post(
+  '/users/:id/points/reconciliation',
+  requireAdminActor,
+  requireIdempotencyKey,
+  asyncHandler(reconcileAdminUserPointsController)
+);
+router.post(
+  '/users/:id/points',
+  requireAdminActor,
+  requireIdempotencyKey,
+  asyncHandler(adjustAdminUserPointsController)
+);
 router.get('/top-up-orders', requireAdminActor, asyncHandler(listTopUpOrdersController));
 router.post('/top-up-orders/:id/complete', requireAdminActor, asyncHandler(completeTopUpOrderController));
 router.post('/top-up-orders/:id/cancel', requireAdminActor, asyncHandler(cancelTopUpOrderController));
@@ -104,6 +131,7 @@ router.get(
   asyncHandler(listPaymentProviderInvoiceFeaturesController)
 );
 router.get('/payment-providers/health', requireAdminActor, asyncHandler(listPaymentProviderHealthController));
+router.get('/payment-providers/readiness', requireAdminActor, asyncHandler(listPaymentProviderReadinessController));
 router.get(
   '/payment-providers/:provider/invoice-features',
   requireAdminActor,
@@ -124,14 +152,26 @@ router.post('/payouts/:id/cancel-unclaimed', requireAdminActor, asyncHandler(can
 router.post('/payouts/:id/reject', requireAdminActor, asyncHandler(rejectPayoutController));
 router.post('/payouts/:id/notes', requireAdminActor, asyncHandler(addPayoutNoteController));
 router.get('/risk-flags', requireAdminActor, asyncHandler(listRiskFlagsController));
+router.post('/risk-flags/:id/assign', requireAdminActor, asyncHandler(assignRiskFlagController));
+router.post('/risk-flags/:id/escalate', requireAdminActor, asyncHandler(escalateRiskFlagController));
+router.post('/risk-flags/:id/notes', requireAdminActor, asyncHandler(addRiskFlagNoteController));
+router.post('/risk-flags/:id/assign', requireAdminActor, asyncHandler(assignRiskFlagController));
+router.post('/risk-flags/:id/escalate', requireAdminActor, asyncHandler(escalateRiskFlagController));
+router.post('/risk-flags/:id/notes', requireAdminActor, asyncHandler(addRiskFlagNoteController));
 router.get('/webhooks', requireAdminActor, asyncHandler(listWebhookEventsController));
 router.get('/webhooks/:id', requireAdminActor, asyncHandler(getWebhookEventController));
 router.post('/webhooks/:id/replay', requireAdminActor, asyncHandler(replayWebhookEventController));
 router.post('/webhooks/:id/ignore', requireAdminActor, asyncHandler(ignoreWebhookEventController));
 router.get('/queues', requireAdminActor, asyncHandler(getQueueOverviewController));
+router.get('/diagnostics', requireAdminActor, asyncHandler(getOperationalDiagnosticsController));
 router.get('/dead-letters', requireAdminActor, asyncHandler(listDeadLetterJobsController));
 router.post('/dead-letters/:id/recover', requireAdminActor, asyncHandler(recoverDeadLetterJobController));
+router.post('/dead-letters/:id/retry', requireAdminActor, asyncHandler(recoverDeadLetterJobController));
 router.post('/reconciliation/run', requireAdminActor, asyncHandler(runPaymentReconciliationController));
+router.get('/reconciliation/timeline', requireAdminActor, asyncHandler(getReconciliationTimelineController));
+router.get('/reconciliation/mismatches', requireAdminActor, asyncHandler(getReconciliationMismatchesController));
+router.post('/payouts/:id/hold', requireAdminActor, asyncHandler(holdPayoutController));
+router.post('/payouts/:id/unhold', requireAdminActor, asyncHandler(unholdPayoutController));
 router.patch('/config', requireAdminActor, asyncHandler(updateAdminConfigController));
 router.post('/faqs', requireAdminActor, asyncHandler(createAdminFaqController));
 router.patch('/faqs/:id', requireAdminActor, asyncHandler(updateAdminFaqController));

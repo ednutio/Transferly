@@ -16,12 +16,28 @@ const { randomUUID } = require("crypto");
 const httpClient = require("./utils/httpClient");
 const logger = require("./utils/logger");
 const { createRateLimiter } = require("./utils/rateLimit");
-const { buildApiUrl, createMutationIdempotencyKey } = require("./utils/apiContract");
+const { createUpdateDeduper } = require("./utils/updateDeduper");
+const { buildRuntimeStatus } = require("./utils/runtimeStatus");
+const {
+  buildApiUrl,
+  contractShapes,
+  createMutationIdempotencyKey,
+  PROVIDER_CONTRACT_VERSION,
+  providerRoutes,
+  validateApiResponseContract,
+} = require("./utils/apiContract");
 const config = require("./config");
 const { registerCommands } = require("./commands");
 const { registerCallbackRouter } = require("./callbacks");
 const { attachHmacAuth } = require("./utils/apiAuth");
 const { buildCallbackData, validateCallback } = require("./utils/actions");
+const {
+  CONTROL_ACTIONS,
+  CONTROL_COMMANDS,
+  CONTROL_LABELS,
+  applyControlRows,
+  buildPrimaryControlRows,
+} = require("./menus/controlMenus");
 const {
   ROLES,
   STATUS,
@@ -32,12 +48,13 @@ const {
   getCommandCapability,
   getActionCapability,
 } = require("./utils/capabilities");
+const { resolveConfiguredTelegramRole } = require("./utils/telegramAuthorization");
 const {
   initialSessionState,
   ensureSession,
+  ensureFlow,
   resetSession,
   rememberProviderContext,
-  getSessionContinuity,
 } = require("./utils/sessionState");
 const {
   SERVICE_GROUPS,
@@ -57,7 +74,6 @@ const {
   getProviderLane,
   getProviderLaneStatus: getManifestProviderLaneStatus,
   findProviderLanesByIntent,
-  buildProviderMiniAppSection,
 } = require("./utils/providerWorkspaces");
 const {
   addUser,
@@ -105,18 +121,41 @@ attachHmacAuth(axios, {
 
 const bot = new Bot(config.botToken);
 const updateRateLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 30 });
+const updateDeduper = createUpdateDeduper({
+  ttlMs: config.runtime.updateDedupeTtlMs,
+  maxEntries: config.runtime.updateDedupeMaxEntries,
+});
+
+const PRIMARY_MINI_APP_LABEL = "🚀 Open Transferly";
+const BOT_UX_BOUNDARY = Object.freeze({
+  purpose: "welcome_navigation_support_mini_app_launcher",
+  primaryMiniAppSection: "dashboard",
+  visibleCommands: Object.freeze(CONTROL_COMMANDS.map((command) => command.command)),
+  miniAppOwnedAreas: Object.freeze([
+    "dashboard",
+    "services",
+    "payments",
+    "wallet",
+    "settings",
+    "advanced workflows",
+  ]),
+});
+const BOT_NAV_LABELS = Object.freeze({
+  help: "Help",
+  support: "Support",
+  status: "Status",
+  terms: "Terms",
+  privacy: "Privacy",
+  mainMenu: "Start",
+  contactAdmin: "Contact Admin",
+  supportAccount: "Account Help",
+  supportPayment: "Payment Help",
+  supportTechnical: "Technical Issue",
+  supportContact: "Contact Support",
+});
 
 const TELEGRAM_COMMANDS = [
-  { command: "start", description: "Open the Transferly bot" },
-  { command: "menu", description: "Open the Transferly command center" },
-  { command: "miniapp", description: "Open the Transferly Mini App" },
-  { command: "providers", description: "Open payment provider cockpit" },
-  { command: "services", description: "Browse Transferly service catalog" },
-  { command: "account", description: "Open wallet, receipts, and referrals" },
-  { command: "status", description: "Review platform status" },
-  { command: "help", description: "How to use Transferly bot" },
-  { command: "whoami", description: "Show your bot access" },
-  { command: "cancel", description: "Cancel the current bot prompt" },
+  ...CONTROL_COMMANDS,
 ];
 
 const MENU_TTL_MS = 15 * 60 * 1000;
@@ -133,9 +172,67 @@ const SCREEN_TYPES = Object.freeze({
   RESULT: "result",
 });
 const PAYMENT_PROVIDER_SLUGS = new Set(listProviderWorkspaces().map((provider) => provider.slug));
-const PROVIDER_COMMAND_SLUGS = Object.freeze(listProviderWorkspaces().map((provider) => provider.slug));
-const PROVIDER_COMMAND_HINT = PROVIDER_COMMAND_SLUGS.map((slug) => `/${slug}`).join(", ");
 const COMMAND_SECTION_ACTIONS = new Set(["MENU_COLLECT", "MENU_SEND", "MENU_ACCOUNT", "MENU_ADMIN", "MENU_SUPPORT"]);
+const MINI_APP_DELEGATED_ACTIONS = new Set([
+  "SERVICES",
+  "PROVIDERS",
+  "MENU_COLLECT",
+  "MENU_SEND",
+  "MENU_ACCOUNT",
+  "MENU_ADMIN",
+  "PROFILE",
+  "BALANCE",
+  "RECEIPTS",
+  "REFERRAL",
+  "INVOICES",
+  "PAYOUTS",
+  "OPS",
+  "ACTIVITY",
+  "CLIENTS",
+  "RISK",
+  "SECURITY",
+  "ISSUES",
+  "ORDERS",
+  "RECONCILE",
+  "BOT_OPS",
+  "BOT_ANALYTICS",
+  "SUBSCRIPTION_ALERTS",
+  "PAYMENT_AUDIT",
+  "SEARCH:SERVICE",
+  "PP:HOME",
+  "PP:EMAIL",
+  "PP:INV",
+  "PP:INV_SEARCH",
+  "PP:PO",
+  "PP:PO_SEARCH",
+  "USERS",
+]);
+const MINI_APP_DELEGATED_PREFIXES = [
+  "GROUP:",
+  "SERVICE:",
+  "SERVICE_ACTION:",
+  "SERVICE_LANE:",
+  "PROVIDER:",
+  "PROVIDER_CUSTOM:",
+  "PROVIDER_LANE:",
+  "PROVIDER_INV:",
+  "PROVIDER_PO:",
+  "PROVIDER_BAL:",
+  "PROVIDER_WEBHOOKS:",
+  "PROVIDER_ISSUES:",
+  "RUN:",
+  "CUSTOM:",
+  "HISTORY:",
+  "INFO:",
+  "PP:INV_",
+  "PP:PO_",
+  "PAY_AUDIT_F:",
+  "ALERT_",
+  "EXPORT_",
+  "USERS",
+  "USER_",
+  "CMP:",
+];
 const MINI_APP_SECTIONS = Object.freeze({
   home: "",
   dashboard: "",
@@ -206,6 +303,17 @@ function truncate(value, max = 80) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+function getTelegramLogContext(ctx, extra = {}) {
+  return {
+    updateId: ctx.update?.update_id ?? null,
+    telegramId: ctx.from?.id ?? null,
+    username: ctx.from?.username || null,
+    chatId: ctx.chat?.id || ctx.callbackQuery?.message?.chat?.id || null,
+    chatType: ctx.chat?.type || ctx.callbackQuery?.message?.chat?.type || null,
+    ...extra,
+  };
+}
+
 function formatMoney(value, currency) {
   if (value === null || typeof value === "undefined" || value === "") {
     return "—";
@@ -214,8 +322,11 @@ function formatMoney(value, currency) {
 }
 
 function statusLabel(status) {
-  if (status === "available") return "Available";
-  if (status === "comingSoon") return "Coming soon";
+  if (status === "active") return "Active";
+  if (status === "sandbox") return "Sandbox";
+  if (status === "preview") return "Preview";
+  if (status === "maintenance") return "Maintenance";
+  if (status === "disabled") return "Disabled";
   return status || "Unknown";
 }
 
@@ -354,6 +465,10 @@ function getAdminStatus(ctx) {
       const configuredAdminId = getConfiguredAdminId();
       const configuredAdminUsername = normalizeUsername(config.admin?.username);
       const currentUsername = normalizeUsername(ctx.from?.username);
+      const configuredTelegramRole = resolveConfiguredTelegramRole(ctx.from?.id, {
+        ownerIds: config.admin?.ownerIds,
+        adminIds: config.admin?.adminIds,
+      });
       const dbRole = normalizeRole(user?.role);
       const dbStatus = normalizeStatus(user?.status);
       const subscriptionExpired = dbRole !== ROLES.OWNER && isSubscriptionExpired(user?.subscription_expires_at);
@@ -361,8 +476,8 @@ function getAdminStatus(ctx) {
       const isDbOwner = isActiveDbUser && dbRole === ROLES.OWNER;
       const isDbAdmin = isActiveDbUser && dbRole === ROLES.ADMIN;
       const isDbUser = isActiveDbUser && dbRole === ROLES.USER;
-      const isConfiguredOwner = Boolean(configuredOwnerId && String(ctx.from?.id) === String(configuredOwnerId));
-      const isConfiguredIdAdmin = Boolean(configuredAdminId && String(ctx.from?.id) === String(configuredAdminId));
+      const isConfiguredOwner = configuredTelegramRole === ROLES.OWNER;
+      const isConfiguredIdAdmin = configuredTelegramRole === ROLES.ADMIN;
       const configuredAdminIsOwner = !config.admin?.ownerExplicit && isConfiguredIdAdmin;
       const isUsernameFallbackAdmin = Boolean(
         !configuredAdminId &&
@@ -483,345 +598,202 @@ function addButtonGrid(keyboard, buttons, columns = 2) {
   return keyboard;
 }
 
+function normalizeMiniAppSection(section = "home") {
+  const sectionKey = String(section || "home").replace(/^\/+/, "");
+  if (Object.prototype.hasOwnProperty.call(MINI_APP_SECTIONS, sectionKey)) {
+    return {
+      sectionKey,
+      mappedSection: MINI_APP_SECTIONS[sectionKey],
+    };
+  }
+  if (/^[a-z0-9/_-]+$/i.test(sectionKey)) {
+    return {
+      sectionKey,
+      mappedSection: sectionKey,
+    };
+  }
+  return {
+    sectionKey: "home",
+    mappedSection: MINI_APP_SECTIONS.home,
+  };
+}
+
+function normalizeMiniAppLaunchUrl(value) {
+  const url = new URL(value);
+  if (url.pathname === "/" && !url.search && !url.hash) {
+    return url.origin;
+  }
+  return url.toString();
+}
+
 function buildMiniAppUrl(section = "home") {
   if (!config.miniAppUrl) {
     return "";
   }
 
-  const sectionKey = String(section || "home").replace(/^\/+/, "");
-  const mappedSection = MINI_APP_SECTIONS[sectionKey] ?? (/^[a-z0-9/_-]+$/i.test(sectionKey) ? sectionKey : MINI_APP_SECTIONS.home);
-  const startParam = MINI_APP_SECTIONS[sectionKey] !== undefined
-    ? sectionKey
-    : String(mappedSection || "home").replace(/\//g, "_").slice(0, 64);
-  const url = new URL(config.miniAppUrl);
-  const basePath = url.pathname.replace(/\/+$/, "");
-  url.pathname = mappedSection ? `${basePath}/${mappedSection}` : basePath || "/miniapp";
-  url.searchParams.set("startapp", startParam || "home");
-  return url.toString();
+  try {
+    return normalizeMiniAppLaunchUrl(config.miniAppUrl);
+  } catch (error) {
+    logger.warn("Mini App launcher URL could not be built", {
+      section: String(section || "home").slice(0, 80),
+      message: error?.message,
+    });
+    return "";
+  }
 }
 
-function addMiniAppButton(keyboard, label = "🚀 Open Mini App", section = "home") {
+function buildMiniAppButton(label = PRIMARY_MINI_APP_LABEL, section = "home", options = {}) {
   const url = buildMiniAppUrl(section);
   if (!url) {
-    return keyboard;
+    return null;
   }
+  if (options.forceUrl) {
+    return { text: label, url };
+  }
+  return { text: label, web_app: { url } };
+}
 
-  keyboard.inline_keyboard = keyboard.inline_keyboard || [];
-  keyboard.inline_keyboard.push([
-    {
-      text: label,
-      web_app: { url },
-    },
-  ]);
+function compactInlineKeyboardRows(keyboard) {
+  keyboard.inline_keyboard = (keyboard.inline_keyboard || []).filter((row) => Array.isArray(row) && row.length > 0);
+  return keyboard;
+}
+
+function addMiniAppButton(keyboard, label = PRIMARY_MINI_APP_LABEL, section = "home", options = {}) {
+  const button = buildMiniAppButton(label, section, options);
+  if (!button) return keyboard;
+
+  compactInlineKeyboardRows(keyboard);
+  keyboard.inline_keyboard.push([button]);
+  return keyboard;
+}
+
+function addPrimaryMiniAppButton(keyboard) {
+  return addMiniAppButton(keyboard, PRIMARY_MINI_APP_LABEL, BOT_UX_BOUNDARY.primaryMiniAppSection);
+}
+
+function addCoreBotActions(keyboard, ctx, options = {}) {
+  const includePolicies = options.includePolicies !== false;
+  keyboard
+    .row()
+    .text(BOT_NAV_LABELS.help, buildCallbackData(ctx, "HELP"))
+    .text(BOT_NAV_LABELS.support, buildCallbackData(ctx, "SUPPORT"))
+    .row()
+    .text(BOT_NAV_LABELS.status, buildCallbackData(ctx, "STATUS"));
+  if (includePolicies) {
+    keyboard
+      .text(BOT_NAV_LABELS.terms, buildCallbackData(ctx, "TERMS"))
+      .text(BOT_NAV_LABELS.privacy, buildCallbackData(ctx, "PRIVACY"));
+  }
+  return keyboard;
+}
+
+function addContactAdminButton(keyboard, access = {}) {
+  const adminUsername = (access.configuredAdminUsername || config.admin?.username || "").replace(/^@/, "");
+  if (adminUsername) {
+    keyboard.row().url(BOT_NAV_LABELS.contactAdmin, `https://t.me/${adminUsername}`);
+  }
+  return keyboard;
+}
+
+function buildGatewayKeyboard(ctx, access = {}, options = {}) {
+  const keyboard = new InlineKeyboard();
+  applyControlRows(keyboard, buildPrimaryControlRows(), {
+    buildCallbackData,
+    buildMiniAppButton,
+    ctx,
+  });
+  const shouldShowContactAdmin = options.includeContactAdmin === true
+    || (options.includeContactAdmin !== false && !access.isAuthorized);
+  if (shouldShowContactAdmin) {
+    addContactAdminButton(keyboard, access);
+  }
   return keyboard;
 }
 
 function buildGuestKeyboard(ctx, access = {}) {
-  const keyboard = new InlineKeyboard()
-    .text("🪪 Whoami", buildCallbackData(ctx, "WHOAMI"))
-    .text("📚 Help", buildCallbackData(ctx, "HELP"));
-  addMiniAppButton(keyboard);
-  const adminUsername = (access.configuredAdminUsername || config.admin?.username || "").replace(/^@/, "");
-  if (adminUsername) {
-    keyboard.row().url("📱 Request Access", `https://t.me/${adminUsername}`);
-  }
-  return keyboard;
+  return buildGatewayKeyboard(ctx, access, { includeContactAdmin: true });
 }
 
 function buildStartKeyboard(ctx, access = {}) {
-  const keyboard = new InlineKeyboard()
-    .text("📋 Menu", buildCallbackData(ctx, "MENU"))
-    .text("💳 Providers", buildCallbackData(ctx, "PROVIDERS"))
-    .row()
-    .text("🧰 Services", buildCallbackData(ctx, "SERVICES"))
-    .text("📚 Help", buildCallbackData(ctx, "HELP"))
-    .row()
-    .text("🪪 Whoami", buildCallbackData(ctx, "WHOAMI"))
-    .text("✖️ Cancel Prompt", buildCallbackData(ctx, "CANCEL"));
-  addMiniAppButton(keyboard, "🚀 Open Dashboard", "dashboard");
-  addMiniAppButton(keyboard, "🧾 Open Studio", "studio");
-  addMiniAppButton(keyboard, "💰 Open Wallet", "wallet");
-  const adminUsername = (access.configuredAdminUsername || config.admin?.username || "").replace(/^@/, "");
-  if (!access.isAuthorized && adminUsername) {
-    keyboard.row().url("📱 Request Access", `https://t.me/${adminUsername}`);
-  }
-  return keyboard;
+  return buildGatewayKeyboard(ctx, access);
 }
 
 function buildMainMenuKeyboard(ctx, access = {}) {
-  if (!access.isAuthorized && !access.isAdmin) {
-    return buildGuestKeyboard(ctx, access);
-  }
-
-  const keyboard = new InlineKeyboard()
-    .text("💳 Providers", buildCallbackData(ctx, "PROVIDERS"))
-    .text("🧰 Services", buildCallbackData(ctx, "SERVICES"))
-    .row()
-    .text("🏦 Wallet Records", buildCallbackData(ctx, "GROUP:BANK"))
-    .text("✉️ Notifications", buildCallbackData(ctx, "GROUP:FLASH"))
-    .row()
-    .text("💳 Provider Catalog", buildCallbackData(ctx, "GROUP:PAYMENT_PROVIDERS"))
-    .text("₿ Crypto", buildCallbackData(ctx, "GROUP:CRYPTO"))
-    .row()
-    .text("🧰 Utilities", buildCallbackData(ctx, "GROUP:UTILITIES"))
-    .text("💰 Balance", buildCallbackData(ctx, "BALANCE"))
-    .row()
-    .text("🧾 Receipts", buildCallbackData(ctx, "RECEIPTS"))
-    .text("👤 Profile", buildCallbackData(ctx, "PROFILE"))
-    .row()
-    .text("🎁 Referral", buildCallbackData(ctx, "REFERRAL"))
-    .text("🪪 Whoami", buildCallbackData(ctx, "WHOAMI"))
-    .row()
-    .text("🏥 Health", buildCallbackData(ctx, "HEALTH"));
-
-  if (access.isAdmin) {
-    keyboard
-      .row()
-      .text("📄 Invoices", buildCallbackData(ctx, "INVOICES"))
-      .text("💸 Payouts", buildCallbackData(ctx, "PAYOUTS"))
-      .row()
-      .text("📊 Activity", buildCallbackData(ctx, "ACTIVITY"))
-      .text("👥 Clients", buildCallbackData(ctx, "CLIENTS"))
-      .row()
-      .text("🛡️ Risk", buildCallbackData(ctx, "RISK"))
-      .text("🔐 Security", buildCallbackData(ctx, "SECURITY"))
-      .row()
-      .text("⚠️ Issues", buildCallbackData(ctx, "ISSUES"))
-      .row()
-      .text("🧺 Orders", buildCallbackData(ctx, "ORDERS"))
-      .text("🔄 Reconcile", buildCallbackData(ctx, "RECONCILE"))
-      .row()
-      .text("🧩 Ops", buildCallbackData(ctx, "OPS"))
-      .text("📊 Analytics", buildCallbackData(ctx, "BOT_ANALYTICS"))
-      .row()
-      .text("🔍 Status", buildCallbackData(ctx, "STATUS"))
-      .text("🤖 Bot Ops", buildCallbackData(ctx, "BOT_OPS"));
-    keyboard
-      .row()
-      .text("🧾 Payment Audit", buildCallbackData(ctx, "PAYMENT_AUDIT"));
-  }
-
-  if (access.isOwner) {
-    keyboard
-      .row()
-      .text("👥 Users", buildCallbackData(ctx, "USERS"));
-  }
-
-  addMiniAppButton(keyboard, "🚀 Open Dashboard", "dashboard");
-  addMiniAppButton(keyboard, "🧾 Open Studio", "studio");
-  addMiniAppButton(keyboard, "🗂️ Open Vault", "vault");
-  return keyboard;
-}
-
-function formatProviderName(slug) {
-  return String(slug || "")
-    .split(/[-_]/)
-    .filter(Boolean)
-    .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
-    .join(" ") || "Provider";
+  return buildGatewayKeyboard(ctx, access);
 }
 
 function buildCommandHubKeyboard(ctx, access = {}) {
-  if (!access.isAuthorized && !access.isAdmin) {
-    return buildGuestKeyboard(ctx, access);
-  }
-
-  const continuity = getSessionContinuity(ctx);
-  const keyboard = new InlineKeyboard();
-  if (continuity.provider) {
-    keyboard
-      .text(`↩️ Continue ${formatProviderName(continuity.provider)}`, buildCallbackData(ctx, `PROVIDER:${continuity.provider}`))
-      .row();
-  }
-
-  keyboard
-    .text("🧾 Collect", buildCallbackData(ctx, "MENU_COLLECT"))
-    .text("💸 Send", buildCallbackData(ctx, "MENU_SEND"))
-    .row()
-    .text("💳 Providers", buildCallbackData(ctx, "PROVIDERS"))
-    .text("🏦 Account", buildCallbackData(ctx, "MENU_ACCOUNT"))
-    .row()
-    .text("🧰 Services", buildCallbackData(ctx, "SERVICES"))
-    .text("🛟 Support", buildCallbackData(ctx, "MENU_SUPPORT"));
-
-  if (access.isAdmin) {
-    keyboard
-      .row()
-      .text("🧩 Operations", buildCallbackData(ctx, "MENU_ADMIN"))
-      .text("📊 Analytics", buildCallbackData(ctx, "BOT_ANALYTICS"))
-      .row()
-      .text("🔐 Security", buildCallbackData(ctx, "SECURITY"));
-  }
-
-  if (access.isOwner) {
-    keyboard.text("👥 Users", buildCallbackData(ctx, "USERS"));
-  }
-
-  keyboard.row().text("📋 Main Menu", buildCallbackData(ctx, "MENU"));
-  addMiniAppButton(keyboard, "🚀 Dashboard", "dashboard");
-  addMiniAppButton(keyboard, "🧾 Studio", "studio");
-  addMiniAppButton(keyboard, "💰 Wallet", "wallet");
-  return keyboard;
+  return buildGatewayKeyboard(ctx, access);
 }
 
 function buildAccountCommandKeyboard(ctx) {
-  const keyboard = new InlineKeyboard()
-    .text("👤 Profile", buildCallbackData(ctx, "PROFILE"))
-    .text("💰 Balance", buildCallbackData(ctx, "BALANCE"))
-    .row()
-    .text("🧾 Receipts", buildCallbackData(ctx, "RECEIPTS"))
-    .text("🎁 Referral", buildCallbackData(ctx, "REFERRAL"))
-    .row()
-    .text("🛟 Support", buildCallbackData(ctx, "MENU_SUPPORT"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addMiniAppButton(keyboard, "💰 Open Wallet", "wallet");
-  addMiniAppButton(keyboard, "🗂️ Open Vault", "vault");
-  addMiniAppButton(keyboard, "👤 Open Profile", "profile");
-  return keyboard;
+  return buildGatewayKeyboard(ctx, {}, { includeContactAdmin: false });
 }
 
-function buildSupportCommandKeyboard(ctx) {
-  const keyboard = new InlineKeyboard()
-    .text("📚 Help Guide", buildCallbackData(ctx, "HELP"))
-    .text("🪪 Whoami", buildCallbackData(ctx, "WHOAMI"))
+function buildSupportCommandKeyboard(ctx, access = {}) {
+  return buildSupportKeyboard(ctx, access);
+}
+
+function buildSupportKeyboard(ctx, access = {}) {
+  const keyboard = new InlineKeyboard();
+  addPrimaryMiniAppButton(keyboard);
+  keyboard
     .row()
-    .text("🏥 Health", buildCallbackData(ctx, "HEALTH"))
-    .text("💳 Providers", buildCallbackData(ctx, "PROVIDERS"))
+    .text(BOT_NAV_LABELS.supportAccount, buildCallbackData(ctx, "SUPPORT_ACCOUNT"))
+    .text(BOT_NAV_LABELS.supportPayment, buildCallbackData(ctx, "SUPPORT_PAYMENT"))
     .row()
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addMiniAppButton(keyboard, "🛟 Open Support", "support");
+    .text(BOT_NAV_LABELS.supportTechnical, buildCallbackData(ctx, "SUPPORT_TECHNICAL"))
+    .text(BOT_NAV_LABELS.supportContact, buildCallbackData(ctx, "SUPPORT_CONTACT"))
+    .row()
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
+  if (!access.isAuthorized) addContactAdminButton(keyboard, access);
   return keyboard;
 }
 
 function buildCommandSectionKeyboard(ctx, section, access = {}) {
   switch (section) {
     case "MENU_COLLECT":
-      return buildInvoiceCenterKeyboard(ctx, access);
     case "MENU_SEND":
-      return buildPayoutCenterKeyboard(ctx, access);
+      return buildCommandHubKeyboard(ctx, access);
     case "MENU_ACCOUNT":
       return buildAccountCommandKeyboard(ctx);
     case "MENU_ADMIN":
-      return access.isAdmin ? buildOpsCommandCenterKeyboard(ctx) : buildCommandHubKeyboard(ctx, access);
+      return buildCommandHubKeyboard(ctx, access);
     case "MENU_SUPPORT":
     default:
-      return buildSupportCommandKeyboard(ctx);
+      return buildSupportCommandKeyboard(ctx, access);
   }
+}
+
+function buildMiniAppHandoffKeyboard(ctx, access = {}) {
+  return buildGatewayKeyboard(ctx, access, { includePolicies: false });
+}
+
+function isMiniAppDelegatedAction(action) {
+  const value = String(action || "");
+  return MINI_APP_DELEGATED_ACTIONS.has(value) || MINI_APP_DELEGATED_PREFIXES.some((prefix) => value.startsWith(prefix));
 }
 
 function buildProvidersKeyboard(ctx, access = {}) {
-  const keyboard = new InlineKeyboard();
-  addButtonGrid(
-    keyboard,
-    listProviderWorkspaces().map((provider) => ({
-      label: provider.displayName,
-      action: buildCallbackData(ctx, `PROVIDER:${provider.slug}`),
-    })),
-    2,
-  );
-
-  if (access.isAdmin) {
-    keyboard
-      .row()
-      .text("📄 Invoices", buildCallbackData(ctx, "INVOICES"))
-      .text("💸 Payouts", buildCallbackData(ctx, "PAYOUTS"))
-      .row()
-      .text("📊 Activity", buildCallbackData(ctx, "ACTIVITY"))
-      .text("🔐 Security", buildCallbackData(ctx, "SECURITY"));
-  }
-
-  keyboard
-    .row()
-    .text("🧰 Service Catalog", buildCallbackData(ctx, "SERVICES"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addMiniAppButton(keyboard, "🚀 Open Provider Center", "services");
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx, access);
 }
 
 function buildInvoiceCenterKeyboard(ctx, access = {}) {
-  const keyboard = new InlineKeyboard();
-  addButtonGrid(
-    keyboard,
-    findProviderLanesByIntent("collect").map(({ workspace, lane }) => ({
-      label: providerLaneButtonLabel(workspace, lane, { commandLabel: true }),
-      action: providerLaneAction(ctx, workspace, lane),
-    })),
-    2,
-  );
-  keyboard.row().text("All Providers", buildCallbackData(ctx, "PROVIDERS"));
-
-  if (access.isAdmin) {
-    keyboard
-      .row()
-      .text("📊 Activity", buildCallbackData(ctx, "ACTIVITY"))
-      .text("⚠️ Issues", buildCallbackData(ctx, "ISSUES"));
-  }
-
-  keyboard
-    .row()
-    .text("🧰 Service Catalog", buildCallbackData(ctx, "SERVICES"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addMiniAppButton(keyboard, "📄 Open Collection Center", "services");
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx, access);
 }
 
 function buildPayoutCenterKeyboard(ctx, access = {}) {
-  const keyboard = new InlineKeyboard();
-  addButtonGrid(
-    keyboard,
-    findProviderLanesByIntent("send").map(({ workspace, lane }) => ({
-      label: providerLaneButtonLabel(workspace, lane, { commandLabel: true }),
-      action: providerLaneAction(ctx, workspace, lane),
-    })),
-    2,
-  );
-  keyboard.row().text("All Providers", buildCallbackData(ctx, "PROVIDERS"));
-
-  if (access.isAdmin) {
-    keyboard
-      .row()
-      .text("📊 Activity", buildCallbackData(ctx, "ACTIVITY"))
-      .text("⚠️ Issues", buildCallbackData(ctx, "ISSUES"));
-  }
-
-  keyboard
-    .row()
-    .text("🧰 Service Catalog", buildCallbackData(ctx, "SERVICES"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addMiniAppButton(keyboard, "💸 Open Sending Center", "services");
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx, access);
 }
 
 function buildOpsCommandCenterKeyboard(ctx) {
-  const keyboard = new InlineKeyboard()
-    .text("📊 Activity", buildCallbackData(ctx, "ACTIVITY"))
-    .text("👥 Clients", buildCallbackData(ctx, "CLIENTS"))
-    .row()
-    .text("⚠️ Issues", buildCallbackData(ctx, "ISSUES"))
-    .text("🛡️ Risk", buildCallbackData(ctx, "RISK"))
-    .row()
-    .text("🔐 Security", buildCallbackData(ctx, "SECURITY"))
-    .text("🔍 Status", buildCallbackData(ctx, "STATUS"))
-    .row()
-    .text("🧺 Orders", buildCallbackData(ctx, "ORDERS"))
-    .text("🔄 Reconcile", buildCallbackData(ctx, "RECONCILE"))
-    .row()
-    .text("🧾 Payment Audit", buildCallbackData(ctx, "PAYMENT_AUDIT"))
-    .text("📊 Bot Analytics", buildCallbackData(ctx, "BOT_ANALYTICS"))
-    .row()
-    .text("🤖 Bot Ops", buildCallbackData(ctx, "BOT_OPS"))
-    .text("💳 Provider Dashboard", buildCallbackData(ctx, "PROVIDERS"))
-    .row()
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addMiniAppButton(keyboard, "🚀 Open Dashboard", "dashboard");
-  addMiniAppButton(keyboard, "🧾 Open Studio", "studio");
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx, { isAdmin: true });
 }
 
 function buildBackKeyboard(ctx) {
   return new InlineKeyboard()
     .text("⬅️ Back", buildCallbackData(ctx, "BACK"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildScreenKeyboard(ctx, type, options = {}) {
@@ -841,118 +813,19 @@ function buildScreenKeyboard(ctx, type, options = {}) {
 }
 
 function buildServiceGroupsKeyboard(ctx) {
-  const keyboard = new InlineKeyboard();
-  addButtonGrid(
-    keyboard,
-    SERVICE_GROUPS.map((group) => ({
-      label: group.title,
-      action: buildCallbackData(ctx, `GROUP:${group.id}`),
-    })),
-  );
-  keyboard
-    .row()
-    .text("🔎 Search Service", buildCallbackData(ctx, "SEARCH:SERVICE"))
-    .row()
-    .text("⬅️ Back", buildCallbackData(ctx, "BACK"));
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx);
 }
 
 function buildServiceGroupKeyboard(ctx, group) {
-  const keyboard = new InlineKeyboard();
-  const buttons = group.slugs
-    .map((slug) => getService(slug))
-    .filter(Boolean)
-    .map((service) => ({
-      label: service.status === "comingSoon" ? `${service.title} · Soon` : service.title,
-      action: buildCallbackData(ctx, `SERVICE:${service.slug}`),
-    }));
-  addButtonGrid(keyboard, buttons);
-  keyboard
-    .row()
-    .text("⬅️ Services", buildCallbackData(ctx, "SERVICES"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx);
 }
 
 function buildServiceDetailKeyboard(ctx, service) {
-  const groupId = getServiceGroupId(service);
-  const keyboard = new InlineKeyboard();
-  const commandCenter = getServiceCommandCenter(service);
-
-  if (isPaymentProviderService(service)) {
-    keyboard
-      .text("🧭 Provider Workspace", buildCallbackData(ctx, `PROVIDER:${service.slug}`))
-      .text("✍️ Custom Details", buildCallbackData(ctx, `PROVIDER_CUSTOM:${service.slug}`))
-      .row()
-      .text("🕒 Recent Receipts", buildCallbackData(ctx, `HISTORY:${service.slug}`))
-      .text("💰 Balance", buildCallbackData(ctx, "BALANCE"));
-  } else if (commandCenter) {
-    commandCenter.lanes.forEach((lane, index) => {
-      const marker = lane.status === "live" ? "✅" : "🛠";
-      keyboard.text(`${marker} ${lane.label}`, buildCallbackData(ctx, `SERVICE_LANE:${service.slug}:${lane.id}`));
-      if (index % 2 === 1 && index < commandCenter.lanes.length - 1) {
-        keyboard.row();
-      }
-    });
-
-    keyboard.row();
-    if (canGenerateService(service)) {
-      keyboard
-        .text("✍️ Custom Details", buildCallbackData(ctx, `CUSTOM:${service.slug}`))
-        .text("🕒 Recent Receipts", buildCallbackData(ctx, `HISTORY:${service.slug}`));
-    } else {
-      keyboard
-        .text("ℹ️ Service Info", buildCallbackData(ctx, `INFO:${service.slug}`))
-        .text("💰 Balance", buildCallbackData(ctx, "BALANCE"));
-    }
-    addMiniAppButton(keyboard, "🚀 Open Service Workspace", commandCenter.lanes[0]?.miniAppSection || "studio");
-  } else if (canGenerateService(service)) {
-    const customLabel = service.slug === "paypal" ? "🧭 PayPal Workspace" : "✍️ Custom Details";
-    keyboard
-      .text("⚡ Quick Generate", buildCallbackData(ctx, `RUN:${service.slug}`))
-      .text(customLabel, buildCallbackData(ctx, `CUSTOM:${service.slug}`))
-      .row()
-      .text("🕒 Recent Receipts", buildCallbackData(ctx, `HISTORY:${service.slug}`))
-      .text("💰 Balance", buildCallbackData(ctx, "BALANCE"));
-  } else {
-    keyboard
-      .text("ℹ️ Service Info", buildCallbackData(ctx, `INFO:${service.slug}`))
-      .text("💰 Balance", buildCallbackData(ctx, "BALANCE"));
-  }
-
-  keyboard
-    .row()
-    .text("⬅️ Back", buildCallbackData(ctx, `GROUP:${groupId}`))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx);
 }
 
 function buildServiceLaneKeyboard(ctx, service, lane) {
-  const keyboard = new InlineKeyboard();
-
-  if (lane.status === "live") {
-    keyboard.text("🚀 Start Lane", buildCallbackData(ctx, `SERVICE_ACTION:${service.slug}:${lane.id}`)).row();
-  }
-
-  if (lane.action === "run" && canGenerateService(service)) {
-    keyboard.text("⚡ Quick Generate", buildCallbackData(ctx, `RUN:${service.slug}`));
-  } else if (lane.action === "custom" && canGenerateService(service)) {
-    keyboard.text("✍️ Custom Details", buildCallbackData(ctx, `CUSTOM:${service.slug}`));
-  } else if (lane.action === "history") {
-    keyboard.text("🕒 Recent Receipts", buildCallbackData(ctx, `HISTORY:${service.slug}`));
-  } else if (lane.action === "balance") {
-    keyboard.text("💰 Balance", buildCallbackData(ctx, "BALANCE"));
-  }
-
-  if (lane.miniAppSection) {
-    addMiniAppButton(keyboard, `🚀 Open ${lane.label}`, lane.miniAppSection);
-  }
-
-  keyboard
-    .row()
-    .text(`⬅️ ${service.title}`, buildCallbackData(ctx, `SERVICE:${service.slug}`))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx);
 }
 
 function isPaymentProviderService(service) {
@@ -991,8 +864,8 @@ function providerLaneAction(ctx, workspace, lane) {
   return buildCallbackData(ctx, lane.botAction || `PROVIDER_LANE:${workspace.slug}:${lane.id}`);
 }
 
-function addProviderWorkspaceMiniAppButton(keyboard, providerSlug, laneId = "overview", label = "🚀 Open Provider Workspace") {
-  return addMiniAppButton(keyboard, label, buildProviderMiniAppSection(providerSlug, laneId));
+function addProviderWorkspaceMiniAppButton(keyboard) {
+  return addPrimaryMiniAppButton(keyboard);
 }
 
 function copyInlineKeyboardRows(targetKeyboard, sourceKeyboard) {
@@ -1157,12 +1030,34 @@ function formatProviderFeatureSummary(features = {}) {
   return enabled.length ? enabled.join(", ") : features.supported === false ? "not supported" : "configured";
 }
 
+function providerLanesWithIntent(service, intent) {
+  return getProviderLanes(service.slug).filter((lane) => lane.intent === intent);
+}
+
+function hasLiveProviderIntent(service, intent) {
+  return providerLanesWithIntent(service, intent).some((lane) => getProviderLaneStatus(service.slug, lane.id) === "live");
+}
+
+function findProviderLaneByIntent(service, intent) {
+  return providerLanesWithIntent(service, intent)[0] || null;
+}
+
+function providerGuidedAction(service, lane) {
+  if (!service || !lane) return null;
+  if (lane.botAction) return lane.botAction;
+  if (lane.intent === "collect") return `PROVIDER_INV:${service.slug}`;
+  if (lane.intent === "send") return `PROVIDER_PO:${service.slug}`;
+  if (lane.intent === "balance") return `PROVIDER_BAL:${service.slug}`;
+  if (lane.intent === "activity") return `PROVIDER_WEBHOOKS:${service.slug}`;
+  return null;
+}
+
 function buildProviderOpsKeyboard(ctx, service, options = {}) {
   const keyboard = new InlineKeyboard();
-  const hasInvoices = getProviderLaneStatus(service.slug, "invoices") === "live";
-  const hasPayouts = getProviderLaneStatus(service.slug, "payouts") === "live";
-  const hasBalance = getProviderLaneStatus(service.slug, "wallet-balance") === "live";
-  const hasActivity = getProviderLaneStatus(service.slug, "provider-activity") === "live";
+  const hasInvoices = hasLiveProviderIntent(service, "collect") || getProviderLaneStatus(service.slug, "invoices") === "live";
+  const hasPayouts = hasLiveProviderIntent(service, "send") || getProviderLaneStatus(service.slug, "payouts") === "live";
+  const hasBalance = hasLiveProviderIntent(service, "balance") || getProviderLaneStatus(service.slug, "wallet-balance") === "live";
+  const hasActivity = hasLiveProviderIntent(service, "activity") || getProviderLaneStatus(service.slug, "provider-activity") === "live";
 
   if (hasInvoices) {
     keyboard.text("📄 Open Invoices", buildCallbackData(ctx, `PROVIDER_INV:${service.slug}`));
@@ -1192,14 +1087,15 @@ function buildProviderDetailKeyboard(ctx, service, refreshAction) {
   }
   keyboard
     .text(`⬅️ ${service.title}`, buildCallbackData(ctx, `PROVIDER:${service.slug}`))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
   return keyboard;
 }
 
 function buildProviderLaneKeyboard(ctx, service, workspace, lane) {
   const keyboard = new InlineKeyboard();
-  if (lane.status === "live" && lane.botAction) {
-    keyboard.text(`🚀 Open ${lane.label}`, buildCallbackData(ctx, lane.botAction)).row();
+  const action = lane.status === "live" ? providerGuidedAction(service, lane) : null;
+  if (action) {
+    keyboard.text(`🚀 Open ${lane.label}`, buildCallbackData(ctx, action)).row();
   }
   if (workspace?.docsUrl) {
     keyboard.url("📚 Official Docs", workspace.docsUrl);
@@ -1211,12 +1107,13 @@ function buildProviderLaneKeyboard(ctx, service, workspace, lane) {
   keyboard
     .row()
     .text(`⬅️ ${service.title}`, buildCallbackData(ctx, `PROVIDER:${service.slug}`))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
   return keyboard;
 }
 
 function providerLaneNextStep(service, lane, status) {
-  if (status === "live" && lane.botAction) {
+  const action = providerGuidedAction(service, lane);
+  if (status === "live" && action) {
     return `Use Open ${lane.label} for the guided bot flow, or continue in the Mini App workspace.`;
   }
   if (status === "live") {
@@ -1235,54 +1132,11 @@ function providerLaneNextStep(service, lane, status) {
 }
 
 function buildProviderWorkspaceKeyboard(ctx, service, access = {}) {
-  if (service.slug === "paypal") {
-    return buildPayPalWorkspaceKeyboard(ctx, access);
-  }
-
-  const keyboard = new InlineKeyboard();
-  const workspace = getProviderWorkspace(service.slug);
-  const lanes = (workspace?.lanes || []).filter((lane) => lane.id !== "overview");
-
-  addButtonGrid(
-    keyboard,
-    lanes.map((lane) => ({
-      label: providerLaneButtonLabel(workspace, lane),
-      action: providerLaneAction(ctx, workspace, lane),
-    })),
-    2,
-  );
-
-  if (access.isAdmin) {
-    const opsKeyboard = buildProviderOpsKeyboard(ctx, service, { includeReconcile: true });
-    keyboard.row();
-    copyInlineKeyboardRows(keyboard, opsKeyboard);
-  }
-
-  keyboard
-    .row()
-    .text(`⬅️ ${service.title}`, buildCallbackData(ctx, `SERVICE:${service.slug}`))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addProviderWorkspaceMiniAppButton(keyboard, service.slug, "overview", `🚀 Open ${service.title} Mini App`);
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx, access);
 }
 
 function buildServiceSearchResultsKeyboard(ctx, services) {
-  const keyboard = new InlineKeyboard();
-  addButtonGrid(
-    keyboard,
-    services.map((service) => ({
-      label: service.title,
-      action: buildCallbackData(ctx, `SERVICE:${service.slug}`),
-    })),
-    1,
-  );
-  keyboard
-    .row()
-    .text("🔎 Search Again", buildCallbackData(ctx, "SEARCH:SERVICE"))
-    .row()
-    .text("⬅️ Services", buildCallbackData(ctx, "SERVICES"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx);
 }
 
 function buildUsersKeyboard(ctx) {
@@ -1306,7 +1160,7 @@ function buildUsersKeyboard(ctx) {
     .text("📊 Analytics", buildCallbackData(ctx, "BOT_ANALYTICS"))
     .row()
     .text("⬅️ Back", buildCallbackData(ctx, "BACK"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildUsersListKeyboard(ctx, users = []) {
@@ -1327,7 +1181,7 @@ function buildUsersListKeyboard(ctx, users = []) {
     .text("⬇️ Export Users", buildCallbackData(ctx, "EXPORT_USERS"))
     .row()
     .text("⬅️ Users", buildCallbackData(ctx, "USERS"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
   return keyboard;
 }
 
@@ -1352,7 +1206,7 @@ function buildUserDetailKeyboard(ctx, user = {}) {
   keyboard
     .row()
     .text("⬅️ Users", buildCallbackData(ctx, "USERS_LIST"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
   return keyboard;
 }
 
@@ -1361,7 +1215,7 @@ function buildUsersAuditKeyboard(ctx) {
     .text("🔄 Refresh", buildCallbackData(ctx, "USERS_AUDIT"))
     .row()
     .text("⬅️ Users", buildCallbackData(ctx, "USERS"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildPaymentAuditKeyboard(ctx) {
@@ -1375,7 +1229,7 @@ function buildPaymentAuditKeyboard(ctx) {
     .text("⬇️ Export CSV", buildCallbackData(ctx, "EXPORT_PAYMENT_AUDIT"))
     .row()
     .text("📊 Analytics", buildCallbackData(ctx, "BOT_ANALYTICS"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildBotAnalyticsKeyboard(ctx) {
@@ -1387,7 +1241,7 @@ function buildBotAnalyticsKeyboard(ctx) {
     .text("🧾 Payment Audit", buildCallbackData(ctx, "PAYMENT_AUDIT"))
     .text("👥 Users", buildCallbackData(ctx, "USERS"))
     .row()
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildSubscriptionAlertsKeyboard(ctx) {
@@ -1405,7 +1259,7 @@ function buildSubscriptionAlertsKeyboard(ctx) {
     .text("⏳ Expiring", buildCallbackData(ctx, "USERS_EXPIRING"))
     .text("👥 Users", buildCallbackData(ctx, "USERS"))
     .row()
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildSubscriptionDurationKeyboard(ctx) {
@@ -1440,7 +1294,7 @@ function buildCancelKeyboard(ctx) {
     .text("Cancel", buildCallbackData(ctx, "CANCEL"))
     .text("Back", buildCallbackData(ctx, "BACK"))
     .row()
-    .text("Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildComposerPreviewKeyboard(ctx) {
@@ -1449,35 +1303,11 @@ function buildComposerPreviewKeyboard(ctx) {
     .text("✏️ Edit", buildCallbackData(ctx, "CMP:EDIT"))
     .row()
     .text("Cancel", buildCallbackData(ctx, "CMP:CANCEL"))
-    .text("Main Menu", buildCallbackData(ctx, "MENU"));
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
 }
 
 function buildPayPalWorkspaceKeyboard(ctx, access = {}) {
-  const keyboard = new InlineKeyboard()
-    .text("✉️ Notification", buildCallbackData(ctx, "PP:EMAIL"))
-    .row()
-    .text("🕒 PayPal Receipts", buildCallbackData(ctx, "HISTORY:paypal"))
-    .text("💰 Balance", buildCallbackData(ctx, "BALANCE"));
-
-  if (access.isAdmin) {
-    keyboard
-      .row()
-      .text("📄 Official Invoices", buildCallbackData(ctx, "PP:INV"))
-      .text("💸 Official Payouts", buildCallbackData(ctx, "PP:PO"))
-      .row()
-      .text("🛰 Activity", buildCallbackData(ctx, "PROVIDER_WEBHOOKS:paypal"))
-      .text("🧪 Developer", buildCallbackData(ctx, "PROVIDER_LANE:paypal:developer"))
-      .row()
-      .text("🔎 Search Invoice", buildCallbackData(ctx, "PP:INV_SEARCH"))
-      .text("🔎 Search Payout", buildCallbackData(ctx, "PP:PO_SEARCH"));
-  }
-
-  keyboard
-    .row()
-    .text("⬅️ PayPal Service", buildCallbackData(ctx, "SERVICE:paypal"))
-    .text("🏠 Main Menu", buildCallbackData(ctx, "MENU"));
-  addProviderWorkspaceMiniAppButton(keyboard, "paypal", "overview", "🚀 Open PayPal Mini App");
-  return keyboard;
+  return buildMiniAppHandoffKeyboard(ctx, access);
 }
 
 function buildPayPalListKeyboard(ctx, type, items, pagination = {}, view = {}) {
@@ -1613,60 +1443,7 @@ function buildPayoutResultKeyboard(ctx, key, payout = null) {
 }
 
 function buildCallbackRecoveryKeyboard(ctx, action, access = {}) {
-  const value = String(action || "");
-  if (value.startsWith("USER_") || value.startsWith("USERS")) {
-    return access.isOwner ? buildUsersKeyboard(ctx) : buildMainMenuKeyboard(ctx, access);
-  }
-  if (value === "PROVIDERS") {
-    return buildProvidersKeyboard(ctx, access);
-  }
-  if (value === "INVOICES") {
-    return buildInvoiceCenterKeyboard(ctx, access);
-  }
-  if (value === "PAYOUTS") {
-    return buildPayoutCenterKeyboard(ctx, access);
-  }
-  if (value.startsWith("PP:")) {
-    return buildPayPalWorkspaceKeyboard(ctx, access);
-  }
-  if (
-    value === "OPS" ||
-    value === "ACTIVITY" ||
-    value === "CLIENTS" ||
-    value === "RISK" ||
-    value === "SECURITY" ||
-    value === "ISSUES" ||
-    value === "ORDERS" ||
-    value === "RECONCILE" ||
-    value === "STATUS" ||
-    value === "BOT_OPS" ||
-    value === "BOT_ANALYTICS" ||
-    value === "PAYMENT_AUDIT"
-  ) {
-    return buildOpsCommandCenterKeyboard(ctx);
-  }
-  if (
-    value.startsWith("GROUP:") ||
-    value.startsWith("SERVICE:") ||
-    value.startsWith("SERVICE_ACTION:") ||
-    value.startsWith("SERVICE_LANE:") ||
-    value.startsWith("PROVIDER:") ||
-    value.startsWith("PROVIDER_CUSTOM:") ||
-    value.startsWith("PROVIDER_LANE:") ||
-    value.startsWith("PROVIDER_INV:") ||
-    value.startsWith("PROVIDER_PO:") ||
-    value.startsWith("PROVIDER_BAL:") ||
-    value.startsWith("PROVIDER_WEBHOOKS:") ||
-    value.startsWith("PROVIDER_ISSUES:") ||
-    value.startsWith("RUN:") ||
-    value.startsWith("CUSTOM:") ||
-    value.startsWith("HISTORY:") ||
-    value.startsWith("INFO:") ||
-    value === "SERVICES"
-  ) {
-    return buildServiceGroupsKeyboard(ctx);
-  }
-  return buildMainMenuKeyboard(ctx, access);
+  return buildCommandHubKeyboard(ctx, access);
 }
 
 function getTrackedMenuMessages(ctx) {
@@ -1702,14 +1479,26 @@ async function deleteOrDisableMessage(ctx, chatId, messageId) {
   try {
     await ctx.api.deleteMessage(chatId, messageId);
     return;
-  } catch (_deleteError) {
+  } catch (deleteError) {
     // Telegram may refuse deletion for old messages; removing buttons still prevents stale actions.
+    logger.debug("Bot message delete skipped", {
+      chatId,
+      messageId,
+      code: deleteError?.error_code || deleteError?.code,
+      message: deleteError?.description || deleteError?.message,
+    });
   }
 
   try {
     await ctx.api.editMessageReplyMarkup(chatId, messageId);
-  } catch (_editError) {
+  } catch (editError) {
     // Ignore cleanup failures so the operator flow keeps moving.
+    logger.debug("Bot message markup cleanup skipped", {
+      chatId,
+      messageId,
+      code: editError?.error_code || editError?.code,
+      message: editError?.description || editError?.message,
+    });
   }
 }
 
@@ -1751,12 +1540,30 @@ async function clearTriggerMessage(ctx) {
 }
 
 async function replyHtml(ctx, text, keyboard = null) {
-  await clearMenuMessages(ctx);
-  const message = await ctx.reply(text, {
-    parse_mode: "HTML",
-    disable_web_page_preview: true,
-    ...(keyboard ? { reply_markup: keyboard } : {}),
+  await clearMenuMessages(ctx).catch((error) => {
+    logger.debug("Bot menu cleanup skipped before reply", {
+      ...getTelegramLogContext(ctx),
+      message: error?.message,
+    });
   });
+  let message;
+  try {
+    message = await ctx.reply(text, {
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      ...(keyboard ? { reply_markup: keyboard } : {}),
+    });
+  } catch (error) {
+    logger.warn("Bot HTML reply failed; retrying plain text", {
+      ...getTelegramLogContext(ctx),
+      code: error?.error_code || error?.code,
+      message: error?.description || error?.message,
+    });
+    message = await ctx.reply(String(text || "").replace(/<[^>]+>/g, ""), {
+      disable_web_page_preview: true,
+      ...(keyboard ? { reply_markup: keyboard } : {}),
+    });
+  }
   registerMenuMessage(ctx, message);
   return message;
 }
@@ -2052,6 +1859,20 @@ async function sendComposerPreview(ctx) {
 }
 
 async function startServiceComposer(ctx, service, baseDetails = {}) {
+  if (!canGenerateService(service)) {
+    delete ctx.session.meta.serviceComposer;
+    await replyHtml(
+      ctx,
+      [
+        `<b>${escapeHtml(service?.title || "Service")}</b>`,
+        "",
+        escapeHtml(serviceSummary(service)),
+      ].join("\n"),
+      service ? buildServiceDetailKeyboard(ctx, service) : buildBackKeyboard(ctx),
+    );
+    return false;
+  }
+
   ctx.session.meta.serviceComposer = {
     slug: service.slug,
     baseDetails,
@@ -2061,6 +1882,7 @@ async function startServiceComposer(ctx, service, baseDetails = {}) {
     createdAt: Date.now(),
   };
   await sendComposerPrompt(ctx);
+  return true;
 }
 
 function ensurePayPalCache(ctx) {
@@ -2223,6 +2045,15 @@ async function handleProviderWorkspace(ctx, slug) {
   rememberProviderContext(ctx, { provider: service.slug, action: `PROVIDER:${service.slug}` });
 
   if (service.slug === "paypal") {
+    const capabilityPayload = await getProviderCapabilityPayload(service.slug);
+    if (!capabilityPayload?.data) {
+      await replyHtml(
+        ctx,
+        "This provider is not enabled in the current Transferly workspace. Please choose another provider or contact an operator.",
+        buildServiceGroupsKeyboard(ctx)
+      );
+      return;
+    }
     await handlePayPalWorkspace(ctx);
     return;
   }
@@ -2231,30 +2062,72 @@ async function handleProviderWorkspace(ctx, slug) {
   const access = await getAccessStatus(ctx);
   rememberScreen(ctx, `PROVIDER:${service.slug}`);
   clearPendingPrompts(ctx);
-  const [statusPayload, featuresPayload] = access.isAdmin
+  const [readinessPayload, capabilityPayload, healthPayload, providerStatusPayload, adminStatusPayload, featuresPayload] = access.isAdmin
     ? await Promise.all([
+      getProviderReadinessPayload(service.slug),
+      getProviderCapabilityPayload(service.slug),
+      getProviderHealthPayload(service.slug),
+      getProviderStatusPayload(service.slug),
       adminGet(`/api/admin/payment-providers/${service.slug}`).catch(() => null),
       adminGet(`/api/admin/payment-providers/${service.slug}/invoice-features`).catch(() => null),
     ])
-    : [null, null];
-  const providerStatus = statusPayload?.provider || {};
+    : await Promise.all([
+      getProviderReadinessPayload(service.slug),
+      getProviderCapabilityPayload(service.slug),
+      getProviderHealthPayload(service.slug),
+      getProviderStatusPayload(service.slug),
+      Promise.resolve(null),
+      Promise.resolve(null),
+    ]);
+  const readiness = readinessPayload?.data || null;
+  const capability = capabilityPayload?.data || null;
+  const health = healthPayload?.data || null;
+  const providerStatus = providerStatusPayload?.data || null;
+  const adminProviderStatus = adminStatusPayload?.provider || {};
   const providerFeatures = featuresPayload?.provider || {};
+  if (!capability) {
+    await replyHtml(
+      ctx,
+      "This provider is not enabled in the current Transferly workspace. Please choose another provider or contact an operator.",
+      buildServiceGroupsKeyboard(ctx)
+    );
+    return;
+  }
   const workspace = getProviderWorkspace(service.slug);
   const laneLines = (workspace?.lanes || [])
     .filter((lane) => lane.id !== "overview")
     .map((lane) => line(`${providerLaneStatusIcon(lane.status)} ${lane.label}`, `${providerLaneStatusLabel(lane.status)} · ${lane.summary}`));
-  const missingEnv = Array.isArray(providerStatus.missing_env) ? providerStatus.missing_env : [];
-  const nextActions = Array.isArray(providerStatus.next_actions) ? providerStatus.next_actions.slice(0, 3) : [];
+  const missingEnv = Array.isArray(adminProviderStatus.missing_env) ? adminProviderStatus.missing_env : [];
+  const healthActions = Array.isArray(health?.next_actions) ? health.next_actions : [];
+  const providerActions = Array.isArray(providerStatus?.next_actions) ? providerStatus.next_actions : [];
+  const adminProviderActions = Array.isArray(adminProviderStatus.next_actions) ? adminProviderStatus.next_actions : [];
+  const nextActions = [...providerActions, ...adminProviderActions, ...healthActions].slice(0, 3);
+  const nextSteps = formatProviderNextSteps(readiness);
   const lines = [
     `<b>${escapeHtml(service.title)} Workspace</b>`,
     "",
     escapeHtml(workspace?.shortDescription || "Choose the provider lane you want to inspect or operate."),
     "",
-    access.isAdmin ? line("Readiness", providerStatus.status || "catalog") : null,
-    access.isAdmin ? line("Mode", providerStatus.mode || "—") : null,
-    access.isAdmin ? line("Invoice Features", formatProviderFeatureSummary(providerFeatures.invoice_features)) : null,
+    line(
+      "Contract",
+      readinessPayload?.contract_version ||
+        capabilityPayload?.contract_version ||
+        healthPayload?.contract_version ||
+        providerStatusPayload?.contract_version ||
+        PROVIDER_CONTRACT_VERSION,
+    ),
+    providerStatus
+      ? line("API Status", `${providerStatus.status || "unknown"} · ${providerStatus.health_status || "unknown"} · ${providerStatus.health_score ?? 0}/100`)
+      : null,
+    ...(readiness ? formatProviderReadiness(readiness) : [line("Readiness", capability?.status || adminProviderStatus.status || "catalog")]),
+    ...(health ? formatProviderHealth(health) : []),
+    access.isAdmin ? line("Mode", adminProviderStatus.mode || capability?.registry_status?.mode || "—") : null,
+    access.isAdmin ? line("Invoice Features", formatProviderFeatureSummary(providerFeatures.invoice_features || capability?.registry_status?.invoice_features)) : null,
     missingEnv.length ? line("Missing Env", missingEnv.join(", ")) : null,
     nextActions.length ? line("Next Actions", nextActions.join("; ")) : null,
+    nextSteps.length ? "" : null,
+    nextSteps.length ? "<b>Recommended Next Steps</b>" : null,
+    ...nextSteps,
     "",
     "<b>Provider Lanes</b>",
     ...laneLines,
@@ -2309,14 +2182,16 @@ async function handleProviderBalance(ctx, slug) {
 
   if (!(await requireAdmin(ctx, `${service.title} balance`))) return;
   rememberScreen(ctx, `PROVIDER_BAL:${service.slug}`);
-  const status = getProviderLaneStatus(service.slug, "wallet-balance");
-  if (status !== "live") {
+  const readinessPayload = await getProviderReadinessPayload(service.slug);
+  const readiness = readinessPayload?.data || null;
+  const status = providerOperationStatus(readiness, "balance");
+  if (readiness && !providerOperationImplemented(readiness, "balance")) {
     await replyHtml(
       ctx,
       [
         `<b>${escapeHtml(service.title)} · Wallet Balance</b>`,
         "",
-        line("Status", "Setup required"),
+        line("Status", providerLaneStatusLabel(status)),
         "Provider balance support needs a signed balance client, account mapping, audit logging, and sandbox validation before it can be operated here.",
       ].join("\n"),
       buildProviderDetailKeyboard(ctx, service),
@@ -2324,8 +2199,26 @@ async function handleProviderBalance(ctx, slug) {
     return;
   }
 
-  const payload = await adminGet(`/api/admin/payment-providers/${service.slug}/balance`);
-  const balance = payload.balance || {};
+  const payload = await providerApiGet(
+    providerRoutes.balance(service.slug),
+    {},
+    contractShapes.okObject,
+  ).catch(() => null);
+  if (!payload) {
+    await replyHtml(
+      ctx,
+      [
+        `<b>${escapeHtml(service.title)} · Wallet Balance</b>`,
+        "",
+        line("Status", "Unavailable"),
+        "The provider balance endpoint did not return a compatible response. Check provider readiness and API deployment status.",
+      ].join("\n"),
+      buildProviderDetailKeyboard(ctx, service, `PROVIDER_BAL:${service.slug}`),
+    );
+    return;
+  }
+
+  const balance = payload.data || payload.balance || {};
   const available = Array.isArray(balance.available) ? balance.available : [];
   const pending = Array.isArray(balance.pending) ? balance.pending : [];
   const lines = [
@@ -2353,17 +2246,23 @@ async function handleProviderWebhooks(ctx, slug) {
 
   if (!(await requireAdmin(ctx, `${service.title} webhook activity`))) return;
   rememberScreen(ctx, `PROVIDER_WEBHOOKS:${service.slug}`);
-  const payload = await adminGet("/api/admin/webhooks", { provider: service.slug, limit: 12 }).catch(() => ({ data: [] }));
-  const events = dataList(payload, "events", "items");
-  const providerEvents = events.filter((event) => belongsToProvider(event, service.slug, eventProviderLabel));
+  const activityPayload = await providerApiGet(
+    providerRoutes.activity(service.slug),
+    { limit: 12 },
+    contractShapes.providerActivityList,
+  ).catch(() => null);
+  const adminPayload = activityPayload ? null : await adminGet("/api/admin/webhooks", { provider: service.slug, limit: 12 }).catch(() => ({ data: [] }));
+  const events = activityPayload?.data || dataList(adminPayload, "events", "items");
+  const providerEvents = activityPayload ? events : events.filter((event) => belongsToProvider(event, service.slug, eventProviderLabel));
   const visibleEvents = (providerEvents.length ? providerEvents : events).slice(0, 8);
   const lines = [
-    `<b>${escapeHtml(service.title)} · Webhooks</b>`,
+    `<b>${escapeHtml(service.title)} · Activity</b>`,
     "",
-    line("Matched", providerEvents.length || "recent events"),
+    line("Matched", providerEvents.length || "recent provider events"),
+    activityPayload?.pagination ? line("Next Cursor", activityPayload.pagination.next_cursor || "none") : null,
     "",
     ...(visibleEvents.length ? visibleEvents.map(formatWebhookEvent) : ["No recent webhook events found."]),
-  ];
+  ].filter(Boolean);
   await replyHtml(ctx, lines.join("\n"), buildProviderDetailKeyboard(ctx, service, `PROVIDER_WEBHOOKS:${service.slug}`));
 }
 
@@ -2414,6 +2313,8 @@ async function handleProviderLane(ctx, slug, laneId) {
   rememberScreen(ctx, `PROVIDER_LANE:${service.slug}:${laneId}`);
   rememberProviderContext(ctx, { provider: service.slug, lane: laneId, action: `PROVIDER_LANE:${service.slug}:${laneId}` });
   const status = getProviderLaneStatus(service.slug, laneId);
+  const intentBalanceLane = findProviderLaneByIntent(service, "balance");
+  const intentActivityLane = findProviderLaneByIntent(service, "activity");
 
   if (status === "live" && (lane.botAction === "PP:INV" || lane.botAction === `PROVIDER_INV:${service.slug}` || laneId === "invoices")) {
     await handlePayPalInvoices(ctx, {
@@ -2437,12 +2338,12 @@ async function handleProviderLane(ctx, slug, laneId) {
     return;
   }
 
-  if (status === "live" && (lane.botAction === `PROVIDER_BAL:${service.slug}` || laneId === "wallet-balance")) {
+  if (status === "live" && (lane.botAction === `PROVIDER_BAL:${service.slug}` || laneId === "wallet-balance" || lane.id === intentBalanceLane?.id)) {
     await handleProviderBalance(ctx, service.slug);
     return;
   }
 
-  if (status === "live" && (lane.botAction === `PROVIDER_WEBHOOKS:${service.slug}` || laneId === "provider-activity")) {
+  if (status === "live" && (lane.botAction === `PROVIDER_WEBHOOKS:${service.slug}` || laneId === "provider-activity" || lane.id === intentActivityLane?.id)) {
     await handleProviderWebhooks(ctx, service.slug);
     return;
   }
@@ -3038,6 +2939,85 @@ async function adminGet(path, params = {}) {
   return response.data;
 }
 
+async function providerApiGet(path, params = {}, contract = null) {
+  const response = await httpClient.get(null, buildApiUrl(config.apiUrl, path, params), {
+    timeout: 12000,
+  });
+  return validateApiResponseContract(response.data, contract, {
+    method: "GET",
+    url: path,
+    requestId: response.data?.requestId,
+  });
+}
+
+async function getProviderReadinessPayload(provider) {
+  return providerApiGet(
+    providerRoutes.providerReadiness(provider),
+    {},
+    contractShapes.providerReadiness,
+  ).catch(() => null);
+}
+
+async function getProviderHealthPayload(provider) {
+  return providerApiGet(
+    providerRoutes.providerHealth(provider),
+    {},
+    contractShapes.providerHealth,
+  ).catch(() => null);
+}
+
+async function getProviderStatusPayload(provider) {
+  return providerApiGet(
+    providerRoutes.providerStatus(provider),
+    {},
+    contractShapes.providerStatus,
+  ).catch(() => null);
+}
+
+async function getProviderCapabilityPayload(provider) {
+  return providerApiGet(
+    providerRoutes.provider(provider),
+    {},
+    contractShapes.okObject,
+  ).catch(() => null);
+}
+
+function providerOperationStatus(readiness, operation) {
+  const item = readiness?.operations?.find((entry) => entry.operation === operation);
+  return item?.status || "setup";
+}
+
+function providerOperationImplemented(readiness, operation) {
+  const item = readiness?.operations?.find((entry) => entry.operation === operation);
+  return Boolean(item?.implemented);
+}
+
+function formatProviderReadiness(readiness = {}) {
+  const summary = readiness.summary || {};
+  const missingEnv = Array.isArray(readiness.missing_env) ? readiness.missing_env : [];
+  return [
+    line("Readiness", readiness.ready ? "Ready" : readiness.status || "Needs setup"),
+    line("Live Ops", summary.live_operations ?? 0),
+    line("Setup Ops", summary.setup_operations ?? 0),
+    missingEnv.length ? line("Missing Env", missingEnv.join(", ")) : null,
+  ].filter(Boolean);
+}
+
+function formatProviderHealth(health = {}) {
+  return [
+    line("Health", `${health.status || "unknown"} · ${health.score ?? 0}/100`),
+    line("Failed Webhooks", health.failed_webhooks ?? 0),
+    line("Open Issues", health.unresolved_issues ?? 0),
+  ];
+}
+
+function formatProviderNextSteps(readiness = {}) {
+  const steps = Array.isArray(readiness.recommended_next_steps)
+    ? readiness.recommended_next_steps.slice(0, 3)
+    : [];
+  return steps.map((step) => `• ${escapeHtml(step.label || step.code || "Review provider setup")}`);
+}
+
 function buildMutationIdempotencyKey(path, body = {}) {
   return createMutationIdempotencyKey(path, body);
 }
@@ -3188,101 +3168,35 @@ async function getAdminDashboardSnapshot() {
 }
 
 async function handleMenu(ctx) {
-  resetSession(ctx);
-  resetNavigation(ctx, "MENU");
-  const access = await getAdminStatus(ctx);
-  const dashboard = access.isAdmin ? await getAdminDashboardSnapshot() : null;
-  const title = access.isOwner ? "Transferly Owner Console" : access.isAdmin ? "Transferly Admin Bot" : access.isAuthorized ? "Transferly Bot" : "Transferly Access";
-  const userLines = [
-    line("Telegram ID", ctx.from?.id || "unknown"),
-    line("Username", ctx.from?.username ? `@${ctx.from.username}` : "none"),
-    line("Role", access.role || ROLES.GUEST),
-    line("Access", access.isAuthorized ? access.status : "NOT_AUTHORIZED"),
-    line("Subscription", access.subscriptionExpired ? "expired" : formatExpiry(access.subscriptionExpiresAt)),
-    line("Admin Source", access.adminSource),
-  ];
-  const guestBody = [
-    `<b>💼 ${escapeHtml(title)}</b>`,
-    "",
-    "🔒 Your Telegram account is not authorized to use Transferly services yet.",
-    "",
-    "<b>👤 Identity</b>",
-    ...userLines,
-    "",
-    "Send your Telegram ID to an administrator to request access.",
-  ];
-  const body = !access.isAuthorized && !access.isAdmin ? guestBody : [
-    `<b>💼 ${escapeHtml(title)}</b>`,
-    "",
-    access.isOwner
-      ? "👑 Welcome, Owner. Manage access, subscriptions, payment operations, provider health, and Transferly services."
-      : access.isAdmin
-      ? "🛡️ Welcome, Administrator. Your finance command center is ready for invoices, payouts, providers, risk, and activity."
-      : "👋 Welcome to Transferly. Use this bot for provider services, balances, receipts, referrals, and Mini App finance flows.",
-    "",
-    "<b>👤 User Information</b>",
-    ...userLines,
-    "",
-    dashboard ? "<b>📊 Live Operations</b>" : null,
-    dashboard ? line("API", dashboard.api) : null,
-    dashboard ? line("Invoices", dashboard.invoices) : null,
-    dashboard ? line("Payouts", dashboard.payouts) : null,
-    dashboard ? line("Open Issues", dashboard.issues) : null,
-    dashboard ? line("Funding Review", dashboard.fundingReview) : null,
-    dashboard ? "" : null,
-    "<b>⚡ Main Workspaces</b>",
-    "💳 Providers  •  📊 Activity",
-    "🏦 Wallet Records  •  ✉️ Notifications  •  🗂️ Vault",
-    access.isAdmin ? "📄 Invoices  •  💸 Payouts  •  🛡️ Risk  •  🔐 Security" : "🧾 Service Receipts  •  💰 Balance  •  🚀 Mini App",
-    "",
-    access.isOwner
-      ? "Use the buttons below for owner, admin, and service workflows."
-      : access.isAdmin
-        ? "Use the buttons below for the fastest admin workflow."
-      : "Use the buttons below for Transferly services, balances, receipts, profile, and referrals.",
-  ].filter((item) => item !== null);
-  await replyHtml(ctx, body.join("\n"), buildMainMenuKeyboard(ctx, access));
+  await handleStart(ctx);
 }
 
 async function handleStart(ctx) {
   resetSession(ctx);
   resetNavigation(ctx, "START");
   const access = await getAdminStatus(ctx);
-  const title = access.isOwner
-    ? "Transferly Owner"
-    : access.isAdmin
-      ? "Transferly Admin"
-      : access.isAuthorized
-        ? "Transferly User"
-        : "Transferly Access";
-  const welcome = access.isOwner
-    ? "Owner console ready. Manage access, subscriptions, and payment operations from one clean workspace."
-    : access.isAdmin
-      ? "Admin workspace ready. Review invoices, payouts, issues, and system health with fewer taps."
-      : access.isAuthorized
-        ? "Welcome back. Your Transferly services, receipts, balance, and PayPal tools are ready."
-        : "Welcome to Transferly. Verify your identity below and request access to unlock services.";
   const accessLabel = access.isAuthorized ? access.status : "NOT_AUTHORIZED";
   const subscriptionLabel = access.subscriptionExpired
     ? "expired"
     : access.role === ROLES.OWNER
       ? "owner access"
       : formatExpiry(access.subscriptionExpiresAt);
-  const nextStep = access.isAuthorized
-    ? "Open Menu for the full workspace, or jump straight into Services."
-    : "Tap Whoami, copy your Telegram ID, and send it to an owner/admin for access.";
   const lines = [
-    `<b>💼 ${escapeHtml(title)}</b>`,
-    escapeHtml(welcome),
+    "<b>Welcome to Transferly</b>",
+    "Your payment operations dashboard, built for Telegram.",
     "",
-    "<b>👤 Your Access</b>",
+    "Open the Mini App to manage your dashboard, services, payments, and settings.",
+    "Use this bot for launch, support, and quick status checks.",
+    "",
+    "<b>Your account</b>",
     line("Telegram ID", ctx.from?.id || "unknown"),
-    line("Username", ctx.from?.username ? `@${ctx.from.username}` : "none"),
     line("Role", access.role || ROLES.GUEST),
     line("Status", accessLabel),
     line("Subscription", subscriptionLabel),
     "",
-    `<b>⚡ Next:</b> ${escapeHtml(nextStep)}`,
+    access.isAuthorized
+      ? "Tap Open Transferly to continue."
+      : "Tap Open Transferly to view the app, or contact an admin for access.",
   ];
   await replyHtml(ctx, lines.join("\n"), buildStartKeyboard(ctx, access));
 }
@@ -3293,174 +3207,337 @@ async function handleCancel(ctx) {
 }
 
 async function handleMiniApp(ctx) {
-  resetSession(ctx);
-  rememberScreen(ctx, "MINI_APP");
+  await handleApp(ctx);
+}
+
+async function handleApp(ctx) {
   const access = await getAdminStatus(ctx);
+  rememberScreen(ctx, "APP");
+  clearPendingPrompts(ctx);
+  logger.info("Bot Mini App launcher opened", getTelegramLogContext(ctx, {
+    action: "app",
+    role: access.role || ROLES.GUEST,
+  }));
+
   const lines = [
-    "<b>🚀 Transferly Mini App</b>",
+    "<b>Open Transferly</b>",
     "",
-    "Open the Telegram-native workspace for receipts, points, provider operations, activity, and guided support.",
+    "Use the Mini App for dashboard work, provider workspaces, wallet actions, invoices, payouts, and settings.",
     "",
-    "No web login or register screen is needed here. Launch from the bot and Transferly keeps the miniapp flow tied to Telegram context.",
-    "",
-    config.miniAppUrl
-      ? "Use the buttons below to launch the Mini App directly inside Telegram."
-      : "Mini App URL is not configured. Set MINI_APP_URL in bot/.env.",
+    line("Telegram ID", ctx.from?.id || "unknown"),
+    line("Access", access.isAuthorized ? access.status : "NOT_AUTHORIZED"),
   ];
 
-  const keyboard = new InlineKeyboard()
-    .text("📋 Menu", buildCallbackData(ctx, "MENU"))
-    .text("💳 Providers", buildCallbackData(ctx, "PROVIDERS"));
-  addMiniAppButton(keyboard, "🚀 Dashboard", "dashboard");
-  addMiniAppButton(keyboard, "🧾 Studio", "studio");
-  addMiniAppButton(keyboard, "🗂️ Vault", "vault");
-  addMiniAppButton(keyboard, "💳 Providers", "ops");
-  addMiniAppButton(keyboard, "📄 Invoices", "invoices");
-  addMiniAppButton(keyboard, "💸 Payouts", "payouts");
-  addMiniAppButton(keyboard, "📊 Activity", "activity");
-  addMiniAppButton(keyboard, "💰 Wallet", "wallet");
-  if (access.isAdmin) {
-    addMiniAppButton(keyboard, "📈 Analytics", "analytics");
-    addMiniAppButton(keyboard, "👥 Clients", "clients");
-    addMiniAppButton(keyboard, "🛡️ Risk", "risk");
-    addMiniAppButton(keyboard, "🔐 Security", "security");
-  }
-  addMiniAppButton(keyboard, "🛟 Support", "support");
+  await replyHtml(ctx, lines.join("\n"), buildStartKeyboard(ctx, access));
+}
+
+async function handleAccount(ctx) {
+  const access = await getAdminStatus(ctx);
+  rememberScreen(ctx, "ACCOUNT");
+  clearPendingPrompts(ctx);
+  logger.info("Bot account menu opened", getTelegramLogContext(ctx, {
+    action: "account",
+    role: access.role || ROLES.GUEST,
+    status: access.status || null,
+  }));
+
+  const lines = [
+    "<b>Account</b>",
+    "",
+    "This bot shows concise access context. Open Transferly for profile, wallet, receipts, and account history.",
+    "",
+    line("Telegram ID", ctx.from?.id || "unknown"),
+    line("Username", ctx.from?.username ? `@${ctx.from.username}` : "not set"),
+    line("Role", access.role || ROLES.GUEST),
+    line("Status", access.isAuthorized ? access.status : "NOT_AUTHORIZED"),
+    line("Subscription", access.subscriptionExpired ? "expired" : access.role === ROLES.OWNER ? "owner access" : formatExpiry(access.subscriptionExpiresAt)),
+  ];
 
   if (!access.isAuthorized) {
-    const adminUsername = (access.configuredAdminUsername || config.admin?.username || "").replace(/^@/, "");
-    if (adminUsername) {
-      keyboard.row().url("📱 Request Access", `https://t.me/${adminUsername}`);
-    }
+    lines.push("", "Contact an owner/admin if you need Transferly account access.");
   }
 
-  await replyHtml(ctx, lines.join("\n"), keyboard);
+  await replyHtml(ctx, lines.join("\n"), buildAccountCommandKeyboard(ctx));
+}
+
+async function handleNotifications(ctx) {
+  const access = await getAdminStatus(ctx);
+  rememberScreen(ctx, "NOTIFICATIONS");
+  clearPendingPrompts(ctx);
+  logger.info("Bot notifications menu opened", getTelegramLogContext(ctx, {
+    action: "notifications",
+    role: access.role || ROLES.GUEST,
+  }));
+
+  const lines = [
+    "<b>Notifications</b>",
+    "",
+    "Transferly keeps bot notifications concise to avoid spam.",
+    "",
+    "<b>What belongs here</b>",
+    "• Important account events.",
+    "• Completed jobs and operation outcomes.",
+    "• Provider or system alerts that need attention.",
+    "",
+    "Use the Mini App notification center for full activity history and filtering.",
+  ];
+
+  await replyHtml(ctx, lines.join("\n"), buildMainMenuKeyboard(ctx, access));
+}
+
+async function handleSettings(ctx) {
+  const access = await getAdminStatus(ctx);
+  rememberScreen(ctx, "SETTINGS");
+  clearPendingPrompts(ctx);
+  logger.info("Bot settings menu opened", getTelegramLogContext(ctx, {
+    action: "settings",
+    role: access.role || ROLES.GUEST,
+  }));
+
+  const lines = [
+    "<b>Settings</b>",
+    "",
+    "The bot keeps settings lightweight. Open Transferly for workspace preferences, haptics, default screen, account details, and provider settings.",
+    "",
+    line("Mini App", config.miniAppUrl ? "configured" : "not configured"),
+    line("Telegram menu button", config.runtime.configureMenuButton ? "enabled" : "disabled"),
+    line("Update mode", config.updates.mode),
+  ];
+
+  await replyHtml(ctx, lines.join("\n"), buildMainMenuKeyboard(ctx, access));
+}
+
+async function handleMiniAppDelegatedAction(ctx, action) {
+  const access = await getAdminStatus(ctx);
+  rememberScreen(ctx, "MINI_APP_HANDOFF");
+  clearPendingPrompts(ctx);
+  logger.info("Bot workflow delegated to Mini App", {
+    telegramId: ctx.from?.id || null,
+    action,
+    role: access.role || ROLES.GUEST,
+  });
+  const lines = [
+    "<b>Continue in Transferly</b>",
+    "",
+    "That workflow is handled inside the Mini App so the bot stays simple.",
+    "Open Transferly to continue from the dashboard.",
+  ];
+  await replyHtml(ctx, lines.join("\n"), buildMiniAppHandoffKeyboard(ctx, access));
 }
 
 async function handleHelp(ctx) {
   rememberScreen(ctx, "HELP");
   const access = await getAdminStatus(ctx);
   const lines = [
-    "<b>📚 Transferly Bot Guide</b>",
+    "<b>Transferly Help</b>",
     "",
-    "The fastest way to use the bot is through inline buttons. The visible Telegram command menu only shows the entry points; this guide lists the direct shortcuts when you need them.",
+    "The bot is your entry point. The Mini App is where dashboard work happens.",
     "",
-    "<b>🧭 Interactive Command Hub</b>",
-    "Use the buttons below for collection, sending, account, support, provider, and operator submenus that mirror the Mini App workspaces.",
+    "<b>Commands</b>",
+    "• /start — show the control menu.",
+    "• /app — open the Mini App launcher.",
+    "• /account — show concise account access.",
+    "• /notifications — notification preferences and guidance.",
+    "• /settings — bot and Mini App settings handoff.",
+    "• /help — show this guide.",
     "",
-    "<b>🧭 Main Navigation</b>",
-    "• /start — opens a clean Transferly home screen.",
-    "• /menu — resets the current flow and returns to the main workspace menu.",
-    "• /miniapp — opens Telegram Mini App launch buttons for Dashboard, Studio, Vault, Wallet, Providers, and Support.",
-    "• /providers — opens the payment provider cockpit.",
-    `• /provider stripe — opens a specific provider workspace. Direct shortcuts: ${PROVIDER_COMMAND_HINT}.`,
-    "• /services — opens the service catalog.",
-    "• /help — shows this full guide.",
-    "• /cancel — cancels the current prompt or typed flow.",
-    "",
-    "<b>⬅️ Back Buttons</b>",
-    "• Back returns to the previous screen saved in your bot session.",
-    "• Main Menu always resets you to the top-level Transferly menu.",
-    "• PayPal detail screens keep their list filter and page state when you return.",
-    "",
-    "<b>👤 Account</b>",
-    "• /whoami — shows Telegram ID, username, bot role, linked Transferly user, and admin setup.",
-    "• /profile — shows the linked Transferly web profile.",
-    "• /balance — shows the linked user points balance.",
-    "• /referral — shows referral code and referral count.",
-    "",
-    "<b>🧾 Receipts</b>",
-    "• /services — browse Wallet Records, Verified Notifications, Receipt Vault, and Utilities.",
-    "• Mini App Studio — opens the Telegram-native receipt workspace without login/register pages.",
-    "• Mini App Vault — opens generated receipt history and support-ready receipt context.",
-    "• Service button flow — choose a category, choose a service, then use Quick Generate, Custom Details, History, or Balance.",
-    "• /receipts — shows latest generated receipts for the linked user.",
-    "• /history paypal — opens service-specific receipt history where supported.",
-    "• /receipt bank {\"service\":\"opay\",\"amount\":\"25.00\"} — direct receipt generation shortcut.",
-    "",
-    "<b>💳 PayPal Workspace</b>",
-    "• /paypal — opens the PayPal provider workspace.",
-    "• Services → Verified Notifications → PayPal → PayPal Workspace.",
-    "• Notification — starts the PayPal receipt composer.",
-    "• Official Invoices — admin invoice list with status filters, pages, detail cards, Refresh, Release, and Open PayPal Link.",
-    "• Official Payouts — admin payout list with status/provider filters, pages, detail cards, Approve, Reject, Refresh, and Cancel Unclaimed.",
-    "",
-    "<b>🏥 Utility</b>",
-    "• /health — checks Transferly API health.",
-    "• /status — admin deep status with API, database, Redis, invoices, payouts, issues, and funding review.",
+    "For services, payments, settings, and advanced actions, use Open Transferly.",
   ];
-
-  if (access.isAdmin) {
-    lines.push(
-      "",
-      "<b>🛡️ Admin Command Center</b>",
-      "• /providers — provider cockpit with provider lanes and backend provider status.",
-      "• /activity — operations pulse with invoices, payouts, webhooks, and open issues.",
-      "• /clients — client intelligence from the admin user surface.",
-      "• /risk — active risk flags.",
-      "• /security — API, database, Redis, queue, dead-letter, and webhook watch.",
-      "• /invoices SENT customer@example.com — list invoices by status and recipient/search text.",
-      "• /payouts PENDING recipient@example.com — list payouts by status and receiver/search text.",
-      "• /ops — payment operations summary.",
-      "• /issues — open payment issues.",
-      "• /orders — top-up orders awaiting confirmation or filtered by status.",
-      "• /users — local bot access management with List, Add, Promote, and Remove buttons.",
-      "• /reconcile — runs payment reconciliation.",
-      "",
-      "<b>💸 Admin Actions</b>",
-      "• /approve_payout PAYOUT_ID — approves a payout directly.",
-      "• /reject_payout PAYOUT_ID reason — rejects a payout with a reason.",
-      "• /cancel_unclaimed PAYOUT_ID — requests cancellation for an unclaimed PayPal payout.",
-      "• /release_invoice INVOICE_ID optional_amount optional reason — releases paid invoice funds.",
-    );
-  }
-
-  lines.push(
-    "",
-    "Menus automatically replace the previous bot message to keep the chat clean.",
-  );
 
   await replyHtml(ctx, lines.join("\n"), buildCommandHubKeyboard(ctx, access));
 }
 
+const SUPPORT_CATEGORIES = Object.freeze({
+  SUPPORT_ACCOUNT: {
+    title: "Account Help",
+    body: [
+      "Use this when you need help with access, identity, role, or subscription status.",
+      "If an administrator asks for your Telegram ID, it is shown in /start.",
+    ],
+  },
+  SUPPORT_PAYMENT: {
+    title: "Payment Help",
+    body: [
+      "Use the Mini App dashboard for payment history, invoices, payouts, provider status, and wallet details.",
+      "Contact support if a payment appears delayed, duplicated, or inconsistent.",
+    ],
+  },
+  SUPPORT_TECHNICAL: {
+    title: "Technical Issue",
+    body: [
+      "Use /status first to check whether Transferly can reach the API.",
+      "If the issue continues, include your Telegram ID, what you tried, and the approximate time it happened.",
+    ],
+  },
+  SUPPORT_CONTACT: {
+    title: "Contact Support",
+    body: [
+      "Contact support with your Telegram ID and a short description of the issue.",
+      "Do not share passwords, API keys, wallet secrets, or payment provider tokens in chat.",
+    ],
+  },
+});
+
+async function handleSupport(ctx, category = null) {
+  rememberScreen(ctx, "SUPPORT");
+  const access = await getAdminStatus(ctx);
+  const flow = ensureFlow(ctx, "support", {
+    step: category || "choose_category",
+    ttlMs: 15 * 60 * 1000,
+  });
+  flow.state = {
+    ...(flow.state || {}),
+    category: category || null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const support = SUPPORT_CATEGORIES[category];
+  const lines = support
+    ? [
+        `<b>${escapeHtml(support.title)}</b>`,
+        "",
+        ...support.body.map((item) => `• ${escapeHtml(item)}`),
+        "",
+        "<b>Next step</b>",
+        "Choose another category or open Transferly for dashboard details.",
+      ]
+    : [
+        "<b>Transferly Support</b>",
+        "",
+        "Choose the category that best matches your issue.",
+        "",
+        "<b>Categories</b>",
+        "• Account Help — access, identity, roles, subscription.",
+        "• Payment Help — invoices, payouts, provider activity.",
+        "• Technical Issue — app, API, or launch problems.",
+        "• Contact Support — escalation guidance.",
+      ];
+
+  await replyHtml(ctx, lines.join("\n"), buildSupportKeyboard(ctx, access));
+}
+
+async function handleTerms(ctx) {
+  rememberScreen(ctx, "TERMS");
+  const access = await getAdminStatus(ctx);
+  const lines = [
+    "<b>Transferly Terms</b>",
+    "",
+    "Use Transferly only for authorized account and payment workflows. Dashboard actions, service details, and advanced workflows are completed inside the Mini App.",
+    "",
+    "For the full current terms, open Transferly and review the legal section from the app.",
+  ];
+  await replyHtml(ctx, lines.join("\n"), buildGatewayKeyboard(ctx, access, { includePolicies: false }));
+}
+
+async function handlePrivacy(ctx) {
+  rememberScreen(ctx, "PRIVACY");
+  const access = await getAdminStatus(ctx);
+  const lines = [
+    "<b>Transferly Privacy</b>",
+    "",
+    "This bot uses your Telegram identity to support onboarding, status checks, and support routing.",
+    "",
+    "Do not send secrets, API keys, payment provider tokens, or sensitive documents in bot chat. Use the Mini App for account workflows.",
+  ];
+  await replyHtml(ctx, lines.join("\n"), buildGatewayKeyboard(ctx, access, { includePolicies: false }));
+}
+
+const COMMAND_SECTION_GUIDES = {
+  MENU_COLLECT: {
+    title: "<b>🧾 Collections</b>",
+    summary: "Collection workflows now start from the Mini App dashboard instead of a dense bot submenu.",
+    flow: [
+      "Open Transferly and continue from the home dashboard.",
+      "Use the Mini App for invoices, provider context, ledger review, and guided support.",
+      "Use the bot only for help, support, and quick status checks.",
+    ],
+    actions: [
+      "Open Transferly, Help, Support, and Status.",
+    ],
+    miniAppMirror: "Mini App owns invoices, provider workspaces, activity, and support handoff.",
+    bestFor: "Keeping chat navigation minimal while moving collection work to the dashboard.",
+    safety: "Payment mutations remain admin-gated in the production workflows that own them.",
+  },
+  MENU_SEND: {
+    title: "<b>💸 Sending</b>",
+    summary: "Sending and payout workflows now belong in the Mini App rather than the bot menu.",
+    flow: [
+      "Open Transferly and continue from the home dashboard.",
+      "Use the Mini App for payout queues, provider send lanes, risk, and audit views.",
+      "Use Status when a user needs a fast service availability signal from chat.",
+    ],
+    actions: [
+      "Open Transferly, Help, Support, and Status.",
+    ],
+    miniAppMirror: "Mini App owns payouts, wallet, activity, risk, and provider send workspaces.",
+    bestFor: "Keeping payout operations out of crowded chat menus.",
+    safety: "Mutation buttons stay capability-gated in the workflows that own payout handling.",
+  },
+  MENU_ACCOUNT: {
+    title: "<b>🏦 Account</b>",
+    summary: "Account details are available in the Mini App; the bot keeps only access and support context.",
+    flow: [
+      "Open Transferly for profile, wallet, receipts, referrals, and settings.",
+      "Use /start to confirm Telegram ID, role, and authorization state.",
+      "Use Help or Support when a user needs guidance from chat.",
+    ],
+    actions: [
+      "Open Transferly, Help, Support, and Start.",
+      "No duplicate account dashboard is maintained in the bot.",
+    ],
+    miniAppMirror: "Mini App owns profile, wallet, receipts, referral, and account history.",
+    bestFor: "Simple identity checks and support handoff.",
+    safety: "Never expose private tokens, provider secrets, or raw webhook payloads in account replies.",
+  },
+  MENU_ADMIN: {
+    title: "<b>🧩 Admin</b>",
+    summary: "Admin operations should continue in the Mini App; the bot keeps a small diagnostic surface.",
+    flow: [
+      "Open Transferly for operations, providers, risk, security, activity, and settings.",
+      "Use Status for a compact service availability snapshot.",
+      "Use Help or Support when coordinating support in chat.",
+    ],
+    actions: [
+      "Open Transferly, Status, Help, and Support.",
+    ],
+    miniAppMirror: "Mini App owns dashboard, analytics, security, activity, and operations views.",
+    bestFor: "Fast operator orientation without duplicating the admin console in Telegram.",
+    safety: "Admin-only actions must keep audit logs, avoid raw secret logging, and preserve ledger integrity.",
+  },
+  MENU_SUPPORT: {
+    title: "<b>🛟 Support & Diagnostics</b>",
+    summary: "Use the bot for lightweight support context, then continue deeper workflows in the Mini App.",
+    flow: [
+      "Use Help and Support to confirm the user's need and available commands.",
+      "Check Status before escalating a connectivity issue.",
+      "Open Transferly when the user needs dashboard actions or richer support context.",
+    ],
+    actions: [
+      "Open Transferly, Help, Support, Status, and Start.",
+    ],
+    miniAppMirror: "Mini App owns support, profile, dashboard, provider status, and diagnostics.",
+    bestFor: "Guided recovery, access checks, and support handoff without clutter.",
+    safety: "Keep replies helpful but avoid exposing bearer tokens, webhook headers, or private runtime state.",
+  },
+};
+
 function formatCommandSectionBody(section) {
-  switch (section) {
-    case "MENU_COLLECT":
-      return [
-        "<b>🧾 Collection Workflows</b>",
-        "",
-        "Open provider-first collection lanes for invoices, receive flows, provider setup, and operational review.",
-        "",
-        "Use provider workspaces when you need provider-specific details; use aggregate views only for operator review.",
-      ].join("\n");
-    case "MENU_SEND":
-      return [
-        "<b>💸 Sending Workflows</b>",
-        "",
-        "Open provider-first payout, transfer, send, and review lanes with the same operational shortcuts exposed in the Mini App.",
-        "",
-        "Admin actions remain permission-gated before any payout mutation is attempted.",
-      ].join("\n");
-    case "MENU_ACCOUNT":
-      return [
-        "<b>🏦 Account Workspace</b>",
-        "",
-        "Review your linked Transferly profile, balance, receipts, and referral context without leaving Telegram.",
-      ].join("\n");
-    case "MENU_ADMIN":
-      return [
-        "<b>🧩 Operator Command Center</b>",
-        "",
-        "Monitor payment activity, users, risk, security, reconciliation, audit logs, and bot analytics from one operator submenu.",
-      ].join("\n");
-    case "MENU_SUPPORT":
-    default:
-      return [
-        "<b>🛟 Support & Diagnostics</b>",
-        "",
-        "Find help, confirm your access, check service health, and jump back into provider or Mini App support surfaces.",
-      ].join("\n");
-  }
+  const guide = COMMAND_SECTION_GUIDES[section] || COMMAND_SECTION_GUIDES.MENU_SUPPORT;
+  return [
+    guide.title,
+    "",
+    escapeHtml(guide.summary),
+    "",
+    "<b>Guided flow</b>",
+    ...guide.flow.map((item) => `• ${escapeHtml(item)}`),
+    "",
+    "<b>Bot actions</b>",
+    ...guide.actions.map((item) => `• ${escapeHtml(item)}`),
+    "",
+    line("Mini App mirror", guide.miniAppMirror),
+    line("Best for", guide.bestFor),
+    line("Safety", guide.safety),
+  ].join("\n");
 }
 
 async function handleCommandSection(ctx, section) {
@@ -3483,12 +3560,15 @@ async function handleServices(ctx) {
   if (!(await requireCapability(ctx, CAPABILITIES.SERVICES_USE, "services"))) return;
   rememberScreen(ctx, "SERVICES");
   clearPendingPrompts(ctx);
+  const access = await getAdminStatus(ctx);
   const lines = [
     "<b>Transferly Services</b>",
     "",
-    "Choose a category. Provider services open lane controls, generation tools, recent receipts, and balance shortcuts when supported.",
+    "Services, provider lanes, generation tools, receipts, and account workflows now live inside the Mini App.",
+    "",
+    "Open Transferly to continue from the home dashboard.",
   ];
-  await replyHtml(ctx, lines.join("\n"), buildServiceGroupsKeyboard(ctx));
+  await replyHtml(ctx, lines.join("\n"), buildMiniAppHandoffKeyboard(ctx, access));
 }
 
 async function startSearchFlow(ctx, type) {
@@ -3548,17 +3628,17 @@ async function handleServiceGroup(ctx, groupId) {
     return;
   }
 
-  const available = group.slugs
+  const enabled = group.slugs
     .map((slug) => getService(slug))
     .filter(Boolean)
-    .filter((service) => service.status === "available").length;
+    .filter((service) => service.status === "active" || service.status === "sandbox").length;
   const lines = [
     `<b>${escapeHtml(group.title)}</b>`,
     "",
     escapeHtml(group.description),
     "",
     line("Services", String(group.slugs.length)),
-    line("Available", String(available)),
+    line("Enabled", String(enabled)),
   ];
   await replyHtml(ctx, lines.join("\n"), buildServiceGroupKeyboard(ctx, group));
 }
@@ -3582,7 +3662,7 @@ async function handleServiceDetail(ctx, slug) {
     line("Category", service.category),
     line("Status", statusLabel(service.status)),
     line("Badge", service.badge),
-    line("Generator", service.receiptType || "Web workspace"),
+    line("Execution", canGenerateService(service) ? "Labelled sandbox generator" : "Workspace only"),
   ];
   if (commandCenter) {
     lines.push(
@@ -3871,34 +3951,14 @@ async function handleProviders(ctx) {
   rememberScreen(ctx, "PROVIDERS");
   clearPendingPrompts(ctx);
   const access = await getAdminStatus(ctx);
-  const providerWorkspaces = listProviderWorkspaces();
   const lines = [
-    "<b>💳 Transferly Provider Cockpit</b>",
+    "<b>Transferly Providers</b>",
     "",
-    "One workspace for provider lanes, official payment operations, and Mini App deep links.",
+    "Provider dashboards, lane controls, payment records, readiness checks, and recovery actions are handled in the Mini App.",
     "",
-    "<b>Provider Workspaces</b>",
-    ...providerWorkspaces.map((workspace) => {
-      const laneSummary = workspace.lanes
-        .filter((lane) => lane.id !== "overview")
-        .slice(0, 4)
-        .map((lane) => `${providerLaneStatusIcon(lane.status)} ${lane.label}`)
-        .join(", ");
-      return `• <b>${escapeHtml(workspace.displayName)}</b> — ${escapeHtml(workspace.shortDescription)}\n  ${escapeHtml(laneSummary)}`;
-    }),
+    "Open Transferly to continue from the home dashboard.",
   ];
-
-  if (access.isAdmin) {
-    const payload = await adminGet("/api/admin/payment-providers").catch(() => null);
-    const providers = dataList(payload, "providers", "items");
-    lines.push(
-      "",
-      "<b>Backend Providers</b>",
-      ...(providers.length ? providers.slice(0, 8).map(formatProvider) : ["Provider status data is not available from the API right now."]),
-    );
-  }
-
-  await replyHtml(ctx, lines.join("\n"), buildProvidersKeyboard(ctx, access));
+  await replyHtml(ctx, lines.join("\n"), buildMiniAppHandoffKeyboard(ctx, access));
 }
 
 async function handleProviderCommand(ctx) {
@@ -3932,13 +3992,13 @@ async function handleInvoices(ctx) {
     rememberScreen(ctx, "INVOICE_CENTER");
     const access = await getAdminStatus(ctx);
     const lines = [
-      "<b>📄 Collection Command Center</b>",
+      "<b>Transferly Collections</b>",
       "",
-      "Choose a provider workspace for invoice, collection, or receive-money operations. PayPal and Stripe use live operational lists where backend support exists; other providers open their Transferly provider workspace until collection lanes are connected.",
+      "Invoice, collection, receive-money, and provider record workflows now live inside the Mini App.",
       "",
-      `Direct shortcuts: /provider paypal, ${PROVIDER_COMMAND_HINT}.`,
+      "Open Transferly to continue from the home dashboard.",
     ];
-    await replyHtml(ctx, lines.join("\n"), buildInvoiceCenterKeyboard(ctx, access));
+    await replyHtml(ctx, lines.join("\n"), buildMiniAppHandoffKeyboard(ctx, access));
     return;
   }
   const filters = getListArgs(ctx);
@@ -3952,13 +4012,13 @@ async function handlePayouts(ctx) {
     rememberScreen(ctx, "PAYOUT_CENTER");
     const access = await getAdminStatus(ctx);
     const lines = [
-      "<b>💸 Sending Command Center</b>",
+      "<b>Transferly Sending</b>",
       "",
-      "Choose a provider workspace for payout, transfer, or send-money operations. PayPal and Stripe use live operational lists where backend support exists; other providers open their Transferly provider workspace until sending lanes are connected.",
+      "Payout, transfer, send-money, approval, and provider remediation workflows now live inside the Mini App.",
       "",
-      `Direct shortcuts: /provider wise, ${PROVIDER_COMMAND_HINT}.`,
+      "Open Transferly to continue from the home dashboard.",
     ];
-    await replyHtml(ctx, lines.join("\n"), buildPayoutCenterKeyboard(ctx, access));
+    await replyHtml(ctx, lines.join("\n"), buildMiniAppHandoffKeyboard(ctx, access));
     return;
   }
   const filters = getListArgs(ctx);
@@ -4093,30 +4153,15 @@ async function handleOrders(ctx) {
 async function handleOps(ctx) {
   if (!(await requireAdmin(ctx, "payment operations summary"))) return;
   rememberScreen(ctx, "OPS");
-  const [invoices, payouts, issues, orders] = await Promise.all([
-    adminGet("/api/admin/invoices", { pageSize: 1 }).catch(adminReadFallback),
-    adminGet("/api/admin/payouts", { pageSize: 1 }).catch(adminReadFallback),
-    adminGet("/api/admin/payment-issues", { status: "OPEN", limit: 5 }).catch(adminReadFallback),
-    adminGet("/api/admin/top-up-orders", { status: "awaiting_confirmation", limit: 5 }).catch(adminReadFallback),
-  ]);
-  const unavailable = unavailableSummary([
-    ["invoices", invoices],
-    ["payouts", payouts],
-    ["issues", issues],
-    ["orders", orders],
-  ]);
+  const access = await getAdminStatus(ctx);
   const lines = [
     "<b>Transferly Payment Ops</b>",
     "",
-    line("Invoices", invoices.pagination?.total ?? 0),
-    line("Payouts", payouts.pagination?.total ?? 0),
-    line("Open issues", Array.isArray(issues.data) ? issues.data.length : 0),
-    line("Funding review", Array.isArray(orders.data) ? orders.data.length : 0),
-    unavailable ? line("Unavailable", unavailable) : null,
+    "Operational dashboards, payment recovery, reconciliation, audits, and advanced admin workflows now live inside the Mini App.",
     "",
-    "Use the controls below to inspect operations, recover failed flows, or open the Mini App dashboard.",
-  ].filter((item) => item !== null);
-  await replyHtml(ctx, lines.join("\n"), buildOpsCommandCenterKeyboard(ctx));
+    "Use Status here for quick bot/API diagnostics, or open Transferly for the full operations workspace.",
+  ];
+  await replyHtml(ctx, lines.join("\n"), buildMiniAppHandoffKeyboard(ctx, access));
 }
 
 async function handleApprovePayout(ctx) {
@@ -4241,37 +4286,23 @@ async function handleHealth(ctx) {
 }
 
 async function handleStatus(ctx) {
-  if (!(await requireAdmin(ctx, "deep status"))) return;
   rememberScreen(ctx, "STATUS");
-  const [health, invoices, payouts, issues, orders] = await Promise.all([
-    httpClient.get(null, `${config.apiUrl}/health`, { timeout: 8000 }).then((response) => response.data).catch((error) => ({
-      status: "unreachable",
-      error: error?.userMessage || error?.message || "Health check failed",
-    })),
-    adminGet("/api/admin/invoices", { pageSize: 1 }).catch(adminReadFallback),
-    adminGet("/api/admin/payouts", { pageSize: 1 }).catch(adminReadFallback),
-    adminGet("/api/admin/payment-issues", { status: "OPEN", limit: 5 }).catch(adminReadFallback),
-    adminGet("/api/admin/top-up-orders", { status: "awaiting_confirmation", limit: 5 }).catch(adminReadFallback),
-  ]);
-
-  const services = health.services || {};
+  const access = await getAdminStatus(ctx);
+  const readiness = await refreshApiReadiness();
+  const checkedAt = readiness.checkedAt ? new Date(readiness.checkedAt) : new Date();
   const lines = [
-    "<b>Transferly System Status</b>",
+    "<b>Transferly Status</b>",
     "",
-    line("API", health.status || (health.ok ? "ok" : "unknown")),
-    health.error ? line("Health error", health.error) : null,
-    services.database ? line("Database", services.database.connected ? "connected" : "disconnected") : null,
-    services.redis ? line("Redis", services.redis.connected ? "connected" : "disconnected") : null,
+    line("API", readiness.ok ? "operational" : "degraded"),
+    line("Mini App", config.miniAppUrl ? "configured" : "not configured"),
+    line("Bot Updates", config.updates.mode === "webhook" ? "webhook" : "polling"),
+    line("Checked", checkedAt.toLocaleString()),
     "",
-    "<b>Payment Operations</b>",
-    line("Invoices", invoices.pagination?.total ?? 0),
-    line("Payouts", payouts.pagination?.total ?? 0),
-    line("Open issues", Array.isArray(issues.data) ? issues.data.length : 0),
-    line("Funding review", Array.isArray(orders.data) ? orders.data.length : 0),
-    "",
-    line("Checked", new Date().toLocaleString()),
+    readiness.ok
+      ? "Transferly is reachable. Open Transferly to continue."
+      : "We could not confirm API availability right now. Try again shortly or contact support.",
   ].filter((item) => item !== null);
-  await replyHtml(ctx, lines.join("\n"), buildOpsCommandCenterKeyboard(ctx));
+  await replyHtml(ctx, lines.join("\n"), buildGatewayKeyboard(ctx, access, { includePolicies: false }));
 }
 
 function parseRedisTarget() {
@@ -5474,15 +5505,19 @@ async function handlePendingSearchText(ctx, text) {
 
 async function handleStoredNavigationAction(ctx, action) {
   if (!action || action === "MENU") return handleMenu(ctx);
-  if (action === "SERVICES") return handleServices(ctx);
   if (action === "HELP") return handleHelp(ctx);
+  if (action === "SUPPORT") return handleSupport(ctx);
+  if (action.startsWith("SUPPORT_")) return handleSupport(ctx, action);
+  if (action === "TERMS") return handleTerms(ctx);
+  if (action === "PRIVACY") return handlePrivacy(ctx);
+  if (isMiniAppDelegatedAction(action)) return handleMiniAppDelegatedAction(ctx, action);
   if (COMMAND_SECTION_ACTIONS.has(action)) return handleCommandSection(ctx, action);
   if (action === "PROFILE") return handleProfile(ctx);
   if (action === "WHOAMI") return handleWhoami(ctx);
   if (action === "BALANCE") return handleBalance(ctx);
   if (action === "RECEIPTS") return handleReceipts(ctx);
   if (action === "REFERRAL") return handleReferral(ctx);
-  if (action === "HEALTH") return handleHealth(ctx);
+  if (action === "HEALTH") return handleStatus(ctx);
   if (action === "STATUS") return handleStatus(ctx);
   if (action === "BOT_OPS") return handleBotOps(ctx);
   if (action === "BOT_ANALYTICS") return handleBotAnalytics(ctx);
@@ -5581,13 +5616,95 @@ async function recoverCallback(ctx, validation = {}) {
   await replyHtml(
     ctx,
     [
-      "<b>Session Recovered</b>",
+      "<b>Fresh Navigation</b>",
       "",
       reason,
-      "I opened the closest fresh workspace so you can continue safely.",
+      "Use the Mini App for dashboard work, or continue with the simple bot actions below.",
     ].join("\n"),
     buildCallbackRecoveryKeyboard(ctx, action, access),
   );
+}
+
+function classifyBotError(error) {
+  if (error?.userMessage) {
+    return {
+      code: "user_message",
+      severity: "warn",
+      status: Number(error?.response?.status) || null,
+      userMessage: error.userMessage,
+    };
+  }
+
+  const status = Number(error?.response?.status) || null;
+  const networkCode = error?.code || error?.cause?.code || null;
+
+  if (status === 401 || status === 403) {
+    return {
+      code: "access_verification_failed",
+      severity: "warn",
+      status,
+      userMessage: "Transferly could not verify access for that request. Use /support if you need help.",
+    };
+  }
+  if (status === 404) {
+    return {
+      code: "resource_not_found",
+      severity: "warn",
+      status,
+      userMessage: "That Transferly item is no longer available from this bot screen. Open Transferly to continue.",
+    };
+  }
+  if (status === 409) {
+    return {
+      code: "state_conflict",
+      severity: "warn",
+      status,
+      userMessage: "That action is no longer current. Open Transferly for the latest status.",
+    };
+  }
+  if (status === 429) {
+    return {
+      code: "rate_limited",
+      severity: "warn",
+      status,
+      userMessage: "Transferly is receiving too many requests. Please wait a moment and try again.",
+    };
+  }
+  if (status >= 500) {
+    return {
+      code: "api_unavailable",
+      severity: "error",
+      status,
+      userMessage: "Transferly is temporarily unavailable. Try again shortly or use Help for support.",
+    };
+  }
+  if (["ECONNABORTED", "ETIMEDOUT", "ECONNRESET", "ENOTFOUND", "ECONNREFUSED"].includes(networkCode)) {
+    return {
+      code: "api_network_error",
+      severity: "error",
+      status,
+      userMessage: "Transferly could not be reached. Try again shortly or use Help for support.",
+    };
+  }
+
+  return {
+    code: "bot_error",
+    severity: "error",
+    status,
+    userMessage: "Transferly request failed. Please try again or use Help for support.",
+  };
+}
+
+function buildErrorRecoveryKeyboard(ctx) {
+  const keyboard = new InlineKeyboard();
+  addPrimaryMiniAppButton(keyboard);
+  keyboard
+    .row()
+    .text(BOT_NAV_LABELS.help, buildCallbackData(ctx, "HELP"))
+    .text(BOT_NAV_LABELS.support, buildCallbackData(ctx, "SUPPORT"))
+    .row()
+    .text(BOT_NAV_LABELS.mainMenu, buildCallbackData(ctx, "MENU"));
+  return keyboard;
 }
 
 function getUpdateRateKey(ctx, label) {
@@ -5612,6 +5729,10 @@ async function enforceRateLimit(ctx, label) {
   const result = updateRateLimiter.check(getUpdateRateKey(ctx, label), getRateLimitOptions(ctx, label));
   if (result.allowed) return true;
   const retryAfterSeconds = Math.max(1, Math.ceil(result.retryAfterMs / 1000));
+  logger.warn("Bot rate limit blocked update", getTelegramLogContext(ctx, {
+    action: label,
+    retryAfterSeconds,
+  }));
   recordBotAnalyticsEvent({
     telegramId: ctx.from?.id || null,
     username: ctx.from?.username || null,
@@ -5622,13 +5743,19 @@ async function enforceRateLimit(ctx, label) {
   }, () => {});
   if (ctx.callbackQuery) {
     await ctx.answerCallbackQuery({
-      text: `Please try again in ${retryAfterSeconds}s.`,
+      text: `Please wait ${retryAfterSeconds}s, then try again.`,
       show_alert: false,
     }).catch(() => {});
   }
   await replyHtml(
     ctx,
-    `Too many Transferly requests. Please try again in ${retryAfterSeconds}s.`,
+    [
+      "<b>One moment</b>",
+      "",
+      `Transferly received several bot actions quickly. Please wait ${retryAfterSeconds}s, then try again.`,
+      "",
+      "The Mini App remains the best place for longer dashboard workflows.",
+    ].join("\n"),
     buildBackKeyboard(ctx),
   );
   return false;
@@ -5638,19 +5765,29 @@ function wrap(handler, label) {
   return async (ctx) => {
     ensureSession(ctx);
     const start = Date.now();
+    let command = null;
     try {
       if (!(await enforceRateLimit(ctx, label))) {
         return;
       }
       await clearTriggerMessage(ctx);
       if (ctx.message?.text?.startsWith("/")) {
-        const command = ctx.message.text.split(/\s+/)[0].slice(1).toLowerCase();
+        command = ctx.message.text.split(/\s+/)[0].slice(1).toLowerCase();
         const requiredCapability = getCommandCapability(command || label);
         if (!(await requireCapability(ctx, requiredCapability, `/${command || label}`))) {
           return;
         }
       }
+      logger.info("Bot command/action started", getTelegramLogContext(ctx, {
+        action: label,
+        command,
+      }));
       await handler(ctx);
+      logger.info("Bot command/action completed", getTelegramLogContext(ctx, {
+        action: label,
+        command,
+        durationMs: Date.now() - start,
+      }));
       recordBotAnalyticsEvent({
         telegramId: ctx.from?.id || null,
         username: ctx.from?.username || null,
@@ -5660,6 +5797,7 @@ function wrap(handler, label) {
         durationMs: Date.now() - start,
       }, () => {});
     } catch (error) {
+      const classified = classifyBotError(error);
       recordBotAnalyticsEvent({
         telegramId: ctx.from?.id || null,
         username: ctx.from?.username || null,
@@ -5667,19 +5805,68 @@ function wrap(handler, label) {
         category: "command",
         status: "error",
         durationMs: Date.now() - start,
-        details: { message: error?.message || String(error) },
+        details: {
+          code: classified.code,
+          status: classified.status,
+          requestId: error?.apiContext?.requestId,
+        },
       }, () => {});
-      logger.error(`${label} failed`, {
-        telegramId: ctx.from?.id || null,
+      const logPayload = {
+        ...getTelegramLogContext(ctx),
+        command: label,
+        code: classified.code,
         message: error?.message,
-        status: error?.response?.status,
+        status: classified.status,
         requestId: error?.apiContext?.requestId,
-      });
-      const message = error?.userMessage || error?.response?.data?.message || "Transferly request failed. Please try again.";
-      await replyHtml(ctx, `⚠️ ${escapeHtml(message)}`, buildBackKeyboard(ctx));
+      };
+      if (classified.severity === "warn") {
+        logger.warn(`${label} failed`, logPayload);
+      } else {
+        logger.error(`${label} failed`, logPayload);
+      }
+      await replyHtml(ctx, `⚠️ ${escapeHtml(classified.userMessage)}`, buildErrorRecoveryKeyboard(ctx));
     }
   };
 }
+
+function getUpdateType(ctx) {
+  const update = ctx.update || {};
+  return Object.keys(update).find((key) => key !== "update_id") || "unknown";
+}
+
+function getCommandNameFromText(text) {
+  if (!text || !String(text).trim().startsWith("/")) return null;
+  return String(text).trim().split(/\s+/)[0].slice(1).split("@")[0].toLowerCase().slice(0, 64);
+}
+
+function getCallbackActionLabel(rawData) {
+  const value = String(rawData || "");
+  if (!value) return null;
+  if (value.startsWith("cb|")) return value.split("|")[1] || "signed_callback";
+  if (value.startsWith("REF:")) return "callback_ref";
+  return value.split("|")[0].split(":").slice(0, 2).join(":").slice(0, 80) || "callback";
+}
+
+bot.use(async (ctx, next) => {
+  logger.info("Telegram update received", getTelegramLogContext(ctx, {
+    updateId: ctx.update?.update_id ?? null,
+    updateType: getUpdateType(ctx),
+    command: getCommandNameFromText(ctx.message?.text),
+    callbackAction: getCallbackActionLabel(ctx.callbackQuery?.data),
+  }));
+  return next();
+});
+
+bot.use(async (ctx, next) => {
+  const result = updateDeduper.check(ctx.update?.update_id);
+  if (result.duplicate) {
+    logger.warn("Duplicate Telegram update ignored", getTelegramLogContext(ctx, {
+      updateId: result.updateId,
+    }));
+    return;
+  }
+  return next();
+});
 
 bot.use(session({
   initial: initialSessionState,
@@ -5698,54 +5885,22 @@ registerCommands(bot, {
   wrap,
   handlers: {
     handleStart,
-    handleMenu,
-    handleMiniApp,
-    handleServices,
-    handleProviders,
-    handleProviderCommand,
-    handleProviderShortcut,
-    handleHelp,
-    handleCommandSection,
-    handleWhoami,
+    handleApp,
     handleAccount,
-    handleProfile,
-    handleBalance,
-    handleReceipts,
-    handleReceipt,
-    handleReferral,
-    handleInvoices,
-    handlePayouts,
-    handleActivity,
-    handleClients,
-    handleRisk,
-    handleSecurity,
-    handleIssues,
-    handleOrders,
-    handleOps,
-    handleApprovePayout,
-    handleRejectPayout,
-    handleCancelUnclaimed,
-    handleReleaseInvoice,
-    handleRefreshInvoice,
-    handleRefreshPayout,
-    handleReconcile,
-    handleHealth,
+    handleNotifications,
+    handleSettings,
+    handleHelp,
+    handleSupport,
+    handleTerms,
+    handlePrivacy,
     handleStatus,
-    handleBotOps,
-    handleBotAnalytics,
-    handleSubscriptionAlerts,
-    handlePaymentAudit,
-    handleAlertToggle,
-    handleAlertPreset,
-    handleExport,
-    handleUsers,
-    handleCancel,
   },
 });
 
 registerCallbackRouter(bot, {
   wrap,
   validateCallback,
+  isMiniAppDelegatedAction,
   getActionCapability,
   requireCapability,
   requireAdmin,
@@ -5754,81 +5909,36 @@ registerCallbackRouter(bot, {
   prepareNavigationAction,
   replyHtml,
   deleteOrDisableMessage,
-  buildMainMenuKeyboard,
   buildBackKeyboard,
-  getAdminStatus,
   handlers: {
-    getService,
     handleBack,
     handleCancel,
     handleMenu,
-    handleMiniApp,
-    handleServices,
-    handleProviders,
-    handleInvoices,
-    handlePayouts,
+    handleApp,
+    handleAccount,
+    handleNotifications,
+    handleSettings,
+    handleMiniAppDelegatedAction,
     handleHelp,
-    handleCommandSection,
-    handleProfile,
+    handleSupport,
+    handleTerms,
+    handlePrivacy,
     handleWhoami,
-    handleBalance,
-    handleReceipts,
-    handleReferral,
-    handleHealth,
     handleStatus,
-    handleBotOps,
-    handleBotAnalytics,
-    handleSubscriptionAlerts,
-    handlePaymentAudit,
-    handleAlertToggle,
-    handleAlertPreset,
-    handleExport,
-    handleServiceGroup,
-    handleServiceDetail,
-    handleServiceLane,
-    handleServiceLaneAction,
-    handleProviderWorkspace,
-    handleProviderLane,
-    handleProviderPayouts,
-    handleProviderBalance,
-    handleProviderWebhooks,
-    handleProviderIssues,
-    runServiceReceipt,
-    handleCustomServiceStart,
-    handleServiceHistory,
-    handleServiceInfo,
-    startSearchFlow,
-    handlePayPalWorkspace,
-    startServiceComposer,
-    handleComposerAction,
-    handlePayPalInvoices,
-    handlePayPalPayouts,
-    handlePayPalInvoiceDetail,
-    handlePayPalPayoutDetail,
-    handlePayPalInvoiceAction,
-    handlePayPalPayoutAction,
-    handleActivity,
-    handleClients,
-    handleRisk,
-    handleSecurity,
-    handleIssues,
-    handleOrders,
-    handleOps,
-    handleReconcile,
-    handleUsers,
-    sendUsersList,
-    handleUsersAudit,
-    handleExpiringUsers,
-    handleUserDetail,
-    setPendingUserAction,
-    setPendingUserDetailAction,
-    setPendingUserSubscriptionDays,
-    completePendingUserAction,
-    handleCustomSubscriptionDays,
-    handleChangeSubscriptionDays,
   },
 });
 bot.on("message:text", wrap(async (ctx) => {
+  if (ctx.session?.flow?.name && ctx.session.flow.name !== "support") {
+    const access = await getAdminStatus(ctx);
+    clearPendingPrompts(ctx);
+    await replyHtml(
+      ctx,
+      "That older bot workflow has moved into the Mini App. Open Transferly to continue from the dashboard.",
+      buildMiniAppHandoffKeyboard(ctx, access),
+    );
+    return;
+  }
+
   if (await handlePendingSearchText(ctx, ctx.message.text)) {
     return;
   }
@@ -5850,27 +5960,134 @@ bot.on("message:text", wrap(async (ctx) => {
   }
 
   if (ctx.message.text.startsWith("/")) {
-    await replyHtml(ctx, "Unsupported Transferly command. Use /help for the available command list.", buildBackKeyboard(ctx));
+    await replyHtml(ctx, "That command is not available here. Use /start to open Transferly, /help for guidance, or /support for help.", buildBackKeyboard(ctx));
     return;
   }
 
-  await replyHtml(ctx, "Use /menu for Transferly actions or /help for command examples.", buildBackKeyboard(ctx));
+  if (ctx.session?.flow?.name === "support") {
+    const access = await getAdminStatus(ctx);
+    await replyHtml(
+      ctx,
+      "I couldn’t match that support message. Choose a category below or use /start to exit.",
+      buildSupportKeyboard(ctx, access),
+    );
+    return;
+  }
+
+  await replyHtml(
+    ctx,
+    "Use /start to open Transferly, /support for support, or /help for commands.",
+    buildStartKeyboard(ctx, await getAdminStatus(ctx)),
+  );
 }, "text"));
 
 bot.catch((error) => {
+  const classified = classifyBotError(error.error);
   logger.error("Bot update failed", {
-    updateId: error.ctx?.update?.update_id,
+    ...getTelegramLogContext(error.ctx || {}),
+    code: classified.code,
+    status: classified.status,
     message: error.error?.message || String(error.error),
   });
 });
 
-async function validateApiConnectivity() {
+const apiReadiness = {
+  ok: false,
+  status: "unchecked",
+  checkedAt: null,
+  message: "not checked",
+};
+const telegramMenuButtonState = {
+  status: config.runtime.configureMenuButton ? "pending" : "disabled",
+  checkedAt: null,
+  message: config.runtime.configureMenuButton ? "not configured yet" : "disabled by BOT_CONFIGURE_MENU_BUTTON",
+};
+
+function readinessPayload() {
+  return {
+    ok: apiReadiness.ok,
+    service: "transferly-bot",
+    api: apiReadiness,
+  };
+}
+
+function runtimeStatusPayload() {
+  return buildRuntimeStatus(config, {
+    apiReadiness,
+    menuButton: telegramMenuButtonState,
+    primaryMiniAppSection: BOT_UX_BOUNDARY.primaryMiniAppSection,
+    updateDedupe: updateDeduper.stats(),
+  });
+}
+
+async function refreshApiReadiness() {
   const healthUrl = new URL("/health", config.apiUrl).toString();
-  const response = await httpClient.get(null, healthUrl, { timeout: 5000 });
-  if (!response.data || (!response.data.ok && response.data.status && response.data.status !== "healthy")) {
-    throw new Error(`Transferly API healthcheck returned an unexpected payload.`);
+  try {
+    const response = await httpClient.get(null, healthUrl, {
+      timeout: 5000,
+      retry: { retries: 0 },
+    });
+    const ok = Boolean(response.data?.ok || response.data?.status === "healthy");
+    apiReadiness.ok = ok;
+    apiReadiness.status = ok ? "ready" : "unhealthy";
+    apiReadiness.checkedAt = new Date().toISOString();
+    apiReadiness.message = ok ? "api reachable" : "unexpected health payload";
+    const logPayload = { url: healthUrl, status: apiReadiness.status };
+    if (ok) {
+      logger.info("Transferly API readiness check passed", logPayload);
+    } else {
+      logger.warn("Transferly API readiness check failed", logPayload);
+    }
+  } catch (error) {
+    apiReadiness.ok = false;
+    apiReadiness.status = "unreachable";
+    apiReadiness.checkedAt = new Date().toISOString();
+    apiReadiness.message = error?.code || error?.message || "api unreachable";
+    logger.warn("Transferly API readiness check failed", {
+      url: healthUrl,
+      message: apiReadiness.message,
+    });
   }
-  logger.info("Transferly API reachable", { url: healthUrl });
+  return { ...apiReadiness };
+}
+
+async function validateApiConnectivity() {
+  const readiness = await refreshApiReadiness();
+  if (!readiness.ok && config.runtime.requireApiReady) {
+    throw new Error(`Transferly API readiness required but ${readiness.status}.`);
+  }
+  return readiness;
+}
+
+async function configureTelegramMenuButton() {
+  if (!config.runtime.configureMenuButton || !config.miniAppUrl) {
+    telegramMenuButtonState.status = config.runtime.configureMenuButton ? "skipped" : "disabled";
+    telegramMenuButtonState.checkedAt = new Date().toISOString();
+    telegramMenuButtonState.message = config.miniAppUrl
+      ? "disabled by configuration"
+      : "MINI_APP_URL is not configured";
+    return;
+  }
+  try {
+    await bot.api.setChatMenuButton({
+      menu_button: {
+        type: "web_app",
+        text: "Open Transferly",
+        web_app: { url: buildMiniAppUrl(BOT_UX_BOUNDARY.primaryMiniAppSection) },
+      },
+    });
+    telegramMenuButtonState.status = "configured";
+    telegramMenuButtonState.checkedAt = new Date().toISOString();
+    telegramMenuButtonState.message = "Telegram menu button opens Mini App dashboard";
+    logger.info("Transferly Telegram menu button configured", {
+      section: BOT_UX_BOUNDARY.primaryMiniAppSection,
+    });
+  } catch (error) {
+    telegramMenuButtonState.status = "failed";
+    telegramMenuButtonState.checkedAt = new Date().toISOString();
+    telegramMenuButtonState.message = error?.message || "setChatMenuButton failed";
+    throw error;
+  }
 }
 
 let alertTimer = null;
@@ -5888,15 +6105,23 @@ function runSessionCleanup() {
 }
 
 function startBackgroundJobs() {
-  runSubscriptionAlertSweep().catch((error) => logger.warn("Initial subscription alert sweep failed", { error }));
-  alertTimer = setInterval(() => {
-    runSubscriptionAlertSweep().catch((error) => logger.warn("Subscription alert sweep failed", { error }));
-  }, 6 * 60 * 60 * 1000);
-  alertTimer.unref?.();
+  if (config.runtime.runSubscriptionAlertSweep) {
+    runSubscriptionAlertSweep().catch((error) => logger.warn("Initial subscription alert sweep failed", { error }));
+    alertTimer = setInterval(() => {
+      runSubscriptionAlertSweep().catch((error) => logger.warn("Subscription alert sweep failed", { error }));
+    }, 6 * 60 * 60 * 1000);
+    alertTimer.unref?.();
+  } else {
+    logger.info("Bot subscription alert sweep disabled");
+  }
 
-  runSessionCleanup();
-  sessionCleanupTimer = setInterval(runSessionCleanup, 12 * 60 * 60 * 1000);
-  sessionCleanupTimer.unref?.();
+  if (config.runtime.runSessionCleanup) {
+    runSessionCleanup();
+    sessionCleanupTimer = setInterval(runSessionCleanup, 12 * 60 * 60 * 1000);
+    sessionCleanupTimer.unref?.();
+  } else {
+    logger.info("Bot session cleanup disabled");
+  }
 }
 
 function stopBackgroundJobs() {
@@ -5978,6 +6203,17 @@ async function startWebhookRuntime() {
       res.end(JSON.stringify({ ok: true, service: "transferly-bot" }));
       return;
     }
+    if (req.method === "GET" && url.pathname === "/readyz") {
+      const readiness = await refreshApiReadiness();
+      res.writeHead(readiness.ok ? 200 : 503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(readinessPayload()));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/runtimez") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(runtimeStatusPayload()));
+      return;
+    }
     if (req.method !== "POST" || url.pathname !== webhookPath) {
       res.writeHead(404).end();
       return;
@@ -5999,15 +6235,25 @@ async function startWebhookRuntime() {
     webhookServer.listen(config.updates.port, resolve);
   });
 
-  const webhookOptions = config.updates.webhookSecret
-    ? { secret_token: config.updates.webhookSecret }
-    : {};
+  const webhookOptions = {
+    ...(config.updates.webhookSecret ? { secret_token: config.updates.webhookSecret } : {}),
+    allowed_updates: config.updates.allowedUpdates,
+    drop_pending_updates: config.updates.dropPendingUpdates,
+  };
   await bot.api.setWebhook(config.updates.webhookUrl, webhookOptions);
+  const webhookInfo = await bot.api.getWebhookInfo().catch((error) => {
+    logger.warn("Transferly bot webhook info unavailable", { message: error?.message });
+    return null;
+  });
   registerWebhookShutdownHandlers(webhookServer);
   logger.info("Transferly bot webhook runtime started", {
     port: config.updates.port,
     path: webhookPath,
     webhookUrl: config.updates.webhookUrl,
+    allowedUpdates: config.updates.allowedUpdates,
+    dropPendingUpdates: config.updates.dropPendingUpdates,
+    pendingUpdateCount: webhookInfo?.pending_update_count ?? null,
+    lastErrorDate: webhookInfo?.last_error_date || null,
   });
 }
 
@@ -6016,6 +6262,7 @@ async function bootstrap() {
     await validateApiConnectivity();
     await bot.api.setMyCommands(TELEGRAM_COMMANDS);
     logger.info("Transferly bot commands registered");
+    await configureTelegramMenuButton();
     startBackgroundJobs();
     if (config.updates.mode === "webhook") {
       await startWebhookRuntime();
@@ -6034,18 +6281,31 @@ if (require.main === module) {
 
 module.exports = {
   SCREEN_TYPES,
+  BOT_UX_BOUNDARY,
+  PRIMARY_MINI_APP_LABEL,
+  CONTROL_ACTIONS,
+  CONTROL_LABELS,
   TELEGRAM_COMMANDS,
+  MINI_APP_SECTIONS,
   buildScreenKeyboard,
   buildStartKeyboard,
   buildMainMenuKeyboard,
   buildCommandHubKeyboard,
+  buildSupportKeyboard,
   buildCommandSectionKeyboard,
+  formatCommandSectionBody,
   buildProvidersKeyboard,
   buildInvoiceCenterKeyboard,
   buildPayoutCenterKeyboard,
   buildOpsCommandCenterKeyboard,
   buildBackKeyboard,
+  buildMiniAppButton,
   buildMiniAppUrl,
+  isMiniAppDelegatedAction,
+  classifyBotError,
+  runtimeStatusPayload,
+  readinessPayload,
+  updateDeduper,
   buildUsersKeyboard,
   buildUsersListKeyboard,
   buildUserDetailKeyboard,

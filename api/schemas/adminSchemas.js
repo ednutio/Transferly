@@ -22,8 +22,14 @@ const adminUserIdParamsSchema = z.object({
 });
 
 const adminAdjustUserPointsSchema = z.object({
-  delta: z.coerce.number().int().min(-1000000).max(1000000),
-  reason: z.string().trim().max(1000).optional()
+  delta: z.coerce.number().int().min(-1000000).max(1000000).refine((value) => value !== 0, {
+    message: 'Point adjustment must be non-zero.'
+  }),
+  reason: z.string().trim().min(3).max(1000)
+});
+
+const adminReconcileUserPointsSchema = z.object({
+  reason: z.string().trim().min(3).max(1000)
 });
 
 const listAdminPayoutsQuerySchema = z.object({
@@ -115,6 +121,18 @@ const deadLetterRecoverySchema = z.object({
 const runPaymentReconciliationSchema = z.object({
   invoiceLimit: z.coerce.number().int().positive().max(100).optional(),
   payoutLimit: z.coerce.number().int().positive().max(100).optional()
+});
+
+const reconciliationTimelineQuerySchema = z.object({
+  entityType: z.string().trim().min(1).max(64),
+  entityId: z.string().trim().min(1).max(255),
+  limit: z.coerce.number().int().positive().max(200).default(50)
+});
+
+const reconciliationMismatchQuerySchema = z.object({
+  invoiceLimit: z.coerce.number().int().positive().max(200).default(50),
+  payoutLimit: z.coerce.number().int().positive().max(200).default(50),
+  webhookLimit: z.coerce.number().int().positive().max(200).default(100)
 });
 
 const listPaymentOpsIssuesQuerySchema = z.object({
@@ -286,8 +304,25 @@ const adminInvoiceReminderUpdateSchema = z.object({
   }
 });
 
+const payoutHoldSchema = z.object({
+  reason: z.string().trim().min(1).max(500)
+});
+
+const riskFlagAssignSchema = z.object({
+  operatorId: z.string().trim().min(1).max(255)
+});
+
+const riskFlagEscalateSchema = z.object({
+  note: z.string().trim().min(1).max(1000)
+});
+
+const riskFlagNoteSchema = z.object({
+  note: z.string().trim().min(1).max(1000)
+});
+
 module.exports = {
   adminAdjustUserPointsSchema,
+  adminReconcileUserPointsSchema,
   adminConfigUpdateSchema,
   adminFaqCreateSchema,
   adminFaqParamsSchema,
@@ -315,6 +350,8 @@ module.exports = {
   stripeConnectedAccountListQuerySchema,
   stripeConnectedAccountParamsSchema,
   runPaymentReconciliationSchema,
+  reconciliationTimelineQuerySchema,
+  reconciliationMismatchQuerySchema,
   topUpOrderAdminActionSchema,
   topUpOrderParamsSchema,
   listAdminPayoutsQuerySchema,
@@ -325,5 +362,9 @@ module.exports = {
   webhookEventParamsSchema,
   listDeadLetterJobsQuerySchema,
   deadLetterJobParamsSchema,
-  deadLetterRecoverySchema
+  deadLetterRecoverySchema,
+  payoutHoldSchema,
+  riskFlagAssignSchema,
+  riskFlagEscalateSchema,
+  riskFlagNoteSchema
 };

@@ -194,7 +194,7 @@ function StatPill({ label, value, icon: Icon }) {
   return (
     <div className="rounded-[22px] bg-[var(--tg-section-bg-color)] p-4 shadow-sm">
       <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.14em] text-[var(--tg-hint-color)]">
-        <Icon size={14} />
+        <Icon size={14} aria-hidden="true" />
         {label}
       </div>
       <p className="mt-3 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">{value}</p>
@@ -211,7 +211,9 @@ function ReceiptRow({ receipt, selected, onSelect }) {
     <button
       type="button"
       onClick={onSelect}
-      className={`w-full rounded-[24px] p-4 text-left shadow-sm transition active:scale-[0.99] ${
+      aria-pressed={selected ? 'true' : 'false'}
+      aria-label={`${details.title}, ${details.amount}, ${statusLabelFromKey(statusKey)}`}
+      className={`miniapp-pressable miniapp-touch-target w-full rounded-[24px] p-4 text-left shadow-sm motion-safe:transition ${
         selected
           ? 'bg-[var(--tg-button-color)] text-[var(--tg-button-text-color)]'
           : 'bg-[var(--tg-section-bg-color)] text-[var(--tg-text-color)]'
@@ -221,7 +223,7 @@ function ReceiptRow({ receipt, selected, onSelect }) {
         <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${
           selected ? 'bg-white/[0.16]' : 'bg-[var(--tg-secondary-bg-color)] text-[var(--tg-button-color)]'
         }`}>
-          <Icon size={20} />
+          <Icon size={20} aria-hidden="true" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-3">
@@ -249,7 +251,7 @@ function ReceiptDetail({ receipt, duplicating, onCopy, onDuplicate }) {
   if (!receipt) {
     return (
       <section className="rounded-[30px] bg-[var(--tg-section-bg-color)] p-6 text-center shadow-sm">
-        <FileText size={42} className="mx-auto text-[var(--tg-hint-color)]" />
+        <FileText size={42} className="mx-auto text-[var(--tg-hint-color)]" aria-hidden="true" />
         <h2 className="mt-4 text-xl font-black text-[var(--tg-text-color)]">No receipt selected</h2>
         <p className="mt-2 text-sm leading-6 text-[var(--tg-subtitle-text-color)]">
           Choose a receipt to preview details, copy its summary, or duplicate it as a fresh template.
@@ -284,7 +286,7 @@ function ReceiptDetail({ receipt, duplicating, onCopy, onDuplicate }) {
             <p className="mt-1 truncate text-xs font-bold text-[var(--tg-hint-color)]">{details.createdAt ? new Date(details.createdAt).toLocaleString() : 'Generated receipt'}</p>
           </div>
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[20px] bg-[var(--tg-button-color)] text-[var(--tg-button-text-color)]">
-            <BadgeCheck size={22} />
+            <BadgeCheck size={22} aria-hidden="true" />
           </div>
         </div>
       </div>
@@ -314,17 +316,18 @@ function ReceiptDetail({ receipt, duplicating, onCopy, onDuplicate }) {
             type="button"
             onClick={onDuplicate}
             disabled={duplicating}
-            className="flex items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-button-color)] px-4 py-3 text-sm font-black text-[var(--tg-button-text-color)] disabled:cursor-not-allowed disabled:opacity-60"
+            aria-busy={duplicating ? 'true' : 'false'}
+            className="miniapp-pressable miniapp-touch-target flex items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-button-color)] px-4 py-3 text-sm font-black text-[var(--tg-button-text-color)] motion-safe:transition disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {duplicating ? <RefreshCw size={16} className="animate-spin" /> : <Sparkles size={16} />}
+            {duplicating ? <RefreshCw size={16} className="motion-safe:animate-spin" aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
             Duplicate as template
           </button>
           <button
             type="button"
             onClick={onCopy}
-            className="flex items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-secondary-bg-color)] px-4 py-3 text-sm font-black text-[var(--tg-text-color)]"
+            className="miniapp-pressable miniapp-touch-target flex items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-secondary-bg-color)] px-4 py-3 text-sm font-black text-[var(--tg-text-color)] motion-safe:transition"
           >
-            <Copy size={16} />
+            <Copy size={16} aria-hidden="true" />
             Copy summary
           </button>
         </div>
@@ -501,9 +504,10 @@ export default function MiniAppReceiptVault() {
           <button
             type="button"
             onClick={refreshTransactions}
-            className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-button-color)] px-5 text-sm font-black text-[var(--tg-button-text-color)] transition active:scale-[0.99]"
+            aria-label="Refresh transactions"
+            className="miniapp-pressable miniapp-touch-target inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-button-color)] px-5 text-sm font-black text-[var(--tg-button-text-color)] motion-safe:transition"
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} aria-hidden="true" />
             Refresh
           </button>
         </div>
@@ -518,7 +522,7 @@ export default function MiniAppReceiptVault() {
       <section className="rounded-[26px] bg-[var(--tg-section-bg-color)] p-4 shadow-sm">
         <div>
           <div className="relative">
-            <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--tg-hint-color)]" />
+            <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-[var(--tg-hint-color)]" aria-hidden="true" />
             <input
               type="search"
               value={query}
@@ -558,7 +562,9 @@ export default function MiniAppReceiptVault() {
               key={filter.key}
               type="button"
               onClick={() => setStatusFilter(filter.key)}
-              className={`shrink-0 rounded-full px-3 py-2 text-[11px] font-black transition active:scale-[0.99] ${
+              aria-pressed={statusFilter === filter.key ? 'true' : 'false'}
+              aria-label={`Filter transactions by ${filter.label}`}
+              className={`miniapp-touch-target shrink-0 rounded-full px-3 py-2 text-[11px] font-black motion-safe:transition ${
                 statusFilter === filter.key
                   ? 'bg-[var(--tg-button-color)] text-[var(--tg-button-text-color)]'
                   : 'bg-[var(--tg-secondary-bg-color)] text-[var(--tg-hint-color)]'
@@ -572,7 +578,7 @@ export default function MiniAppReceiptVault() {
 
       {receipts.length === 0 ? (
         <section className="rounded-[30px] bg-[var(--tg-section-bg-color)] p-8 text-center shadow-sm">
-          <FileText size={48} className="mx-auto text-[var(--tg-hint-color)]" />
+          <FileText size={48} className="mx-auto text-[var(--tg-hint-color)]" aria-hidden="true" />
           <h2 className="mt-5 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">No transactions yet</h2>
           <p className="mt-2 text-sm leading-7 text-[var(--tg-subtitle-text-color)]">
             Once you start using Transferly, your activity will appear here.
@@ -590,9 +596,9 @@ export default function MiniAppReceiptVault() {
               />
             )) : (
               <div className="rounded-[24px] bg-[var(--tg-section-bg-color)] p-6 text-center shadow-sm">
-                <Search size={34} className="mx-auto text-[var(--tg-hint-color)]" />
+                <Search size={34} className="mx-auto text-[var(--tg-hint-color)]" aria-hidden="true" />
                 <p className="mt-3 text-sm font-black text-[var(--tg-text-color)]">No matching receipts</p>
-                <button type="button" onClick={resetFilters} className="mt-3 rounded-full bg-[var(--tg-secondary-bg-color)] px-4 py-2 text-xs font-black text-[var(--tg-text-color)]">
+                <button type="button" onClick={resetFilters} aria-label="Reset transaction filters" className="miniapp-pressable miniapp-touch-target mt-3 rounded-full bg-[var(--tg-secondary-bg-color)] px-4 py-2 text-xs font-black text-[var(--tg-text-color)] motion-safe:transition">
                   Reset filters
                 </button>
               </div>

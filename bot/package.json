@@ -8,8 +8,9 @@
     "dev": "nodemon .",
     "setup": "node setup-env.js",
     "miniapp:menu": "node scripts/configureMiniAppMenu.js",
+    "smoke:providers": "node scripts/providerContractSmoke.js",
     "smoke:telegram": "node scripts/liveTelegramSmoke.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
   },
   "dependencies": {
     "axios": "^1.6.2",

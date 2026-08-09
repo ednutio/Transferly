@@ -25,13 +25,23 @@ function presentAdminPayout(payout) {
 }
 
 function presentAdminUser(user) {
+  const ledgerBalance = user.pointBalance?.ledgerBalance ?? user.points ?? 0;
+  const projectionBalance = user.pointBalance?.projectionBalance ?? ledgerBalance;
+  const difference = user.pointBalance?.difference ?? projectionBalance - ledgerBalance;
+
   return {
     user_id: user.id,
     email: user.email,
     name: user.name || user.displayName || '',
     display_name: user.displayName || null,
     country_code: user.countryCode || null,
-    points: user.points ?? 0,
+    points: ledgerBalance,
+    point_balance: {
+      ledger_balance: ledgerBalance,
+      projection_balance: projectionBalance,
+      difference,
+      reconciled: user.pointBalance?.reconciled ?? (difference === 0)
+    },
     referral_count: user.referral_count ?? 0,
     referral_code: user.referral_code ?? null,
     is_admin: Boolean(user.is_admin),
@@ -186,12 +196,19 @@ function presentQueueOverview(overview) {
 function presentDeadLetterJob(job) {
   return {
     job_id: job.job_id,
+    queue_job_id: job.queue_job_id || null,
+    record_id: job.record_id || null,
     name: job.name,
     attempts_made: job.attempts_made,
     failed_reason: job.failed_reason,
+    failure_code: job.failure_code || null,
+    failure_classification: job.failure_classification || null,
+    retryable: typeof job.retryable === 'boolean' ? job.retryable : null,
+    status: job.status || null,
     queue_name: job.queue_name,
     source_queue: job.source_queue || null,
     source_job_id: job.source_job_id || null,
+    correlation_id: job.correlation_id || null,
     recovery: job.recovery || null,
     data: job.data,
     created_at: job.created_at,

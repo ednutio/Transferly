@@ -9,7 +9,7 @@
 - `auditLogService`: persists action trails for system and operator actions.
 
 ## Reference Style
-- This repo mirrors the `vocalynz/voicednut/api` handling style:
+- This repo follows the current Transferly backend handling style:
   - a single backend runtime subtree
   - CommonJS modules
   - Express middleware-first request flow

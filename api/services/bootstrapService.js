@@ -13,7 +13,9 @@ const { walletRepository } = require('../repositories/walletRepository');
 const { presentInvoice, presentPayout } = require('../presenters/paymentPresenter');
 const { auditLogService } = require('./auditLogService');
 const { AUDIT_ACTOR_TYPE } = require('../utils/constants');
+const { AppError } = require('../utils/errors');
 const { hashPassword } = require('../utils/passwords');
+const { pointLedgerService } = require('./pointLedgerService');
 const { referralService } = require('./referralService');
 const { slipcraftReceiptService } = require('./slipcraftReceiptService');
 const { slipcraftUserService } = require('./slipcraftUserService');
@@ -37,6 +39,11 @@ async function ensureDemoAccount(input = {}) {
     isAdmin: Boolean(input.isAdmin ?? config.SEED_USER_IS_ADMIN ?? true)
   };
 
+  const signupBonus = Number(seed.signupBonus ?? config.SEED_SIGNUP_BONUS ?? 500);
+  if (!Number.isInteger(signupBonus) || signupBonus < 0) {
+    throw new AppError(500, 'INVALID_SEED_SIGNUP_BONUS', 'Seed signup bonus must be a non-negative integer.');
+  }
+
   return transaction(async (client) => {
     const user = await userRepository.upsert(
       {
@@ -55,17 +62,37 @@ async function ensureDemoAccount(input = {}) {
       paidOutBalanceCents: seed.paidOutBalanceCents
     });
 
-    const profile = await profileRepository.upsert(
+    const existingProfile = await profileRepository.findByUserId(user.id, client);
+    let profile = await profileRepository.upsert(
       {
         userId: user.id,
         name: seed.displayName,
         isAdmin: seed.isAdmin,
-        points: seed.signupBonus ?? config.SEED_SIGNUP_BONUS ?? 500,
+        points: existingProfile?.points ?? 0,
         referralCode: seed.referralCode,
         referredByUserId: seed.referredByUserId
       },
       client
     );
+
+    if (!existingProfile && signupBonus > 0) {
+      const ledgerResult = await pointLedgerService.applyEntry(
+        {
+          entryKey: `point-ledger:bootstrap:${user.id}`,
+          userId: user.id,
+          type: 'SIGNUP_BONUS',
+          amount: signupBonus,
+          description: 'Bootstrap signup bonus credited.',
+          referenceType: 'BOOTSTRAP_ACCOUNT',
+          referenceId: user.id,
+          metadata: {
+            source: 'bootstrap.demo-account'
+          }
+        },
+        client
+      );
+      profile = ledgerResult.profile;
+    }
 
     const password = hashPassword(seed.password);
     await authCredentialRepository.upsert(
@@ -199,7 +226,7 @@ function buildMiniAppCommandCenter({
   payouts,
   financeSummary
 }) {
-  const balancePoints = Number(points?.points ?? profile?.points ?? 0);
+  const balancePoints = Number(points?.points ?? 0);
   const pendingOrders = topUpOrders.filter((order) => normalizeTopUpStatus(order.status) === 'pending');
   const awaitingOrders = topUpOrders.filter((order) => normalizeTopUpStatus(order.status) === 'awaiting_confirmation');
   const completedOrders = topUpOrders.filter((order) => normalizeTopUpStatus(order.status) === 'completed');

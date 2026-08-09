@@ -1,4 +1,9 @@
-export const serviceCatalog = [
+import {
+  SERVICE_CATALOGUE_POLICY,
+  isServiceAvailable
+} from './serviceCatalogueContract';
+
+const legacyServiceCatalog = [
   {
     slug: 'ai-reply',
     title: 'Support AI Reply',
@@ -393,16 +398,57 @@ export const serviceCatalog = [
   }
 ];
 
+const catalogueDisplayDefaults = {
+  'transaction-record': {
+    description: 'Review records created from authoritative Transferly transactions.',
+    detail: 'Transaction records are backed by persisted Transferly activity and cannot be created from arbitrary payment details.',
+    launchTo: '/miniapp/vault',
+    launchLabel: 'Open Transaction Records',
+    accent: { bg: '#0f766e', fg: '#ecfeff', edge: '#115e59', glow: 'rgba(15,118,110,0.24)' },
+    mark: 'TR'
+  },
+  'faker-data': {
+    description: 'Create clearly marked test data for QA, screenshots, and internal sandbox training.',
+    detail: 'Every generated asset is permanently marked as sandbox test data and is not proof of payment.',
+    launchTo: '/miniapp/studio?service=faker-data',
+    launchLabel: 'Open Sandbox Studio'
+  }
+};
+
+function normalizeCatalogueItem(policy) {
+  const existing = legacyServiceCatalog.find((service) => service.slug === policy.slug) || {};
+  const defaults = catalogueDisplayDefaults[policy.slug] || {};
+  const unavailable = !isServiceAvailable(policy);
+
+  return {
+    ...existing,
+    ...defaults,
+    ...policy,
+    description: unavailable
+      ? `${policy.title} is not available in the current Transferly catalogue.`
+      : defaults.description || existing.description || '',
+    detail: unavailable
+      ? 'This entry is retained for compatibility and cannot launch or generate output.'
+      : defaults.detail || existing.detail || '',
+    launchTo: unavailable ? '' : defaults.launchTo || existing.launchTo || '',
+    launchLabel: unavailable
+      ? policy.status === 'preview' ? 'Preview unavailable' : 'Unavailable'
+      : defaults.launchLabel || existing.launchLabel || 'Open Service'
+  };
+}
+
+export const serviceCatalog = SERVICE_CATALOGUE_POLICY.map(normalizeCatalogueItem);
+
 export const serviceGroups = [
   {
     title: 'Featured',
-    description: 'Top-level support, knowledge, and sandbox surfaces shown first in the Transferly catalog.',
-    slugs: ['ai-reply', 'articles', 'faker-data']
+    description: 'Operator support and knowledge tools available in the current Transferly catalogue.',
+    slugs: ['ai-reply', 'articles']
   },
   {
-    title: 'Verified Wallets',
-    description: 'Wallet-record workspaces with direct, brand-specific launch points for Transferly support records.',
-    slugs: ['opay', 'kuda', 'palmpay']
+    title: 'Transaction Records',
+    description: 'Authoritative transaction records and stored receipt evidence.',
+    slugs: ['transaction-record', 'crypto-receipts']
   },
   {
     title: 'Payment Providers',
@@ -410,54 +456,9 @@ export const serviceGroups = [
     slugs: ['paypal', 'stripe', 'wise', 'paystack', 'flutterwave', 'crypto']
   },
   {
-    title: 'Verified Notifications',
-    description: 'Exchange, wallet, and payment-brand notification flows framed as Transferly status updates.',
-    slugs: [
-      'binance',
-      'bybit',
-      'coinbase',
-      'crypto-com',
-      'cash-app',
-      'zelle',
-      'venmo',
-      'trust-wallet',
-      'gcash'
-    ]
-  },
-  {
-    title: 'Receipt Vault',
-    description: 'Crypto and provider receipt review is surfaced as its own Transferly operations lane.',
-    slugs: ['crypto-receipts']
-  },
-  {
-    title: 'Support Desk',
-    description: 'Support tooling keeps a dedicated group instead of being bundled with utilities.',
-    slugs: ['support-sites']
-  },
-  {
-    title: 'Security Center',
-    description: 'Security, audit, and provider-readiness tooling is kept separate from support flows.',
-    slugs: ['pass-clone']
-  },
-  {
-    title: 'Provider Balance Tracker',
-    description: 'Provider balance tracking is presented as its own new service lane.',
-    slugs: ['wallet-tracker']
-  },
-  {
-    title: 'Payment QR',
-    description: 'QR generation is a standalone payment utility group in the service catalog.',
-    slugs: ['qr-code']
-  },
-  {
-    title: 'Payment Links',
-    description: 'Link shortening is a standalone checkout and receipt utility group.',
-    slugs: ['link-shortener']
-  },
-  {
-    title: 'Template Marketplace',
-    description: 'Standalone premium workflow templates surfaced below the main service tools.',
-    slugs: ['investinnova']
+    title: 'Sandbox Tools',
+    description: 'Clearly marked test-data tooling isolated from production records.',
+    slugs: ['faker-data']
   }
 ];
 
@@ -468,19 +469,19 @@ export function getServiceBySlug(slug) {
 export function getServicesByGroup(group) {
   return group.slugs
     .map((slug) => getServiceBySlug(slug))
-    .filter(Boolean);
+    .filter((service) => service && isServiceAvailable(service));
 }
 
 const categoryPreviewDefaults = {
-  'Verified Notifications': {
-    eyebrow: 'Verified notification flow',
-    headline: 'Open a branded Transferly notification builder with one clean export path.',
-    bullets: ['Provider-focused framing', 'Shared receipt/export engine', 'Fast launch from services grid']
+  'Transaction Records': {
+    eyebrow: 'Authoritative records',
+    headline: 'Review transaction records backed by persisted Transferly activity.',
+    bullets: ['Authoritative source', 'Auditable history', 'No arbitrary payment claims']
   },
-  'Verified Wallets': {
-    eyebrow: 'Wallet record flow',
-    headline: 'Launch a branded wallet-record workspace with transaction-ready fields.',
-    bullets: ['Wallet-specific framing', 'Downloadable support record', 'Point-based generation']
+  'Sandbox Tools': {
+    eyebrow: 'Sandbox test data',
+    headline: 'Generate visibly marked test data without representing a real payment.',
+    bullets: ['Permanent sandbox labels', 'Test data only', 'Not proof of payment']
   },
   Featured: {
     eyebrow: 'Utility flow',
@@ -515,16 +516,6 @@ const servicePreviewOverrides = {
     headline: 'Route into PayPal invoices, payouts, balance review, and notification-ready support flows.',
     bullets: ['PayPal service framing', 'Provider launcher', 'Best paired with a points top-up']
   },
-  opay: {
-    eyebrow: 'Opay wallet record',
-    headline: 'Start from the Opay tile and drop straight into the wallet-record workflow.',
-    bullets: ['Opay-specific positioning', 'Receipt studio underneath', 'Fast output download']
-  },
-  kuda: {
-    eyebrow: 'Kuda wallet record',
-    headline: 'Use a dedicated Kuda entry page before entering the shared wallet-record builder.',
-    bullets: ['Kuda-branded click path', 'Shared generation engine', 'Points-based export']
-  },
   investinnova: {
     eyebrow: 'Template marketplace',
     headline: 'Keep premium workflow templates visually distinct from the tool generators.',
@@ -541,16 +532,8 @@ export function getServicePreview(service) {
 }
 
 export function getServiceEstimatedCost(service, config) {
-  if (service.category === 'Verified Wallets' || service.launchTo?.includes('type=bank')) {
+  if (service.slug === 'faker-data') {
     return Number(config?.bank_slip_cost || 10);
-  }
-
-  if (service.category === 'Verified Notifications' || service.launchTo?.includes('type=email')) {
-    return Number(config?.email_receipt_cost || 5);
-  }
-
-  if (service.category === 'Template Marketplace') {
-    return 95000;
   }
 
   return null;
@@ -576,25 +559,21 @@ export function getRelatedServices(slug, limit = 3) {
 
   return serviceCatalog
     .filter((service) => service.slug !== slug)
+    .filter(isServiceAvailable)
     .filter((service) => service.category === current.category || service.status === current.status)
     .slice(0, limit);
 }
 
 export const dashboardPreviewSlugs = [
+  'transaction-record',
   'crypto-receipts',
   'paypal',
-  'kuda',
-  'support-sites',
-  'pass-clone',
-  'qr-code',
-  'link-shortener',
-  'cash-app',
-  'zelle',
-  'venmo',
-  'trust-wallet',
   'wise',
   'faker-data',
-  'wallet-tracker',
-  'binance',
-  'coinbase'
+  'ai-reply',
+  'articles',
+  'stripe',
+  'paystack',
+  'flutterwave',
+  'crypto'
 ];

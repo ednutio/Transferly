@@ -1,13 +1,38 @@
-import { getRawTelegramInitData, getTelegramStartParam } from './telegramMiniApp';
-
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const RAW_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim();
+const API_BASE_URL = RAW_API_BASE_URL.replace(/\/$/, '');
 const API_REQUEST_TIMEOUT_MS = Number(import.meta.env.VITE_API_REQUEST_TIMEOUT_MS || 15000);
-const API_SAFE_RETRY_ATTEMPTS = Number(import.meta.env.VITE_API_SAFE_RETRY_ATTEMPTS || 1);
+const API_SAFE_RETRY_ATTEMPTS = Number(import.meta.env.VITE_API_SAFE_RETRY_ATTEMPTS || 2);
+const API_DEBUG = import.meta.env.VITE_API_DEBUG === 'true' || import.meta.env.DEV;
 const TOKEN_STORAGE_KEY = 'transferly_api_token';
 const ADMIN_TOKEN_STORAGE_KEY = 'transferly_admin_api_token';
 const LEGACY_TOKEN_STORAGE_KEY = 'slipcraft_api_token';
+const BOOTSTRAP_CACHE_KEY = 'transferly_bootstrap_cache_v1';
 const SAFE_RETRY_METHODS = new Set(['GET', 'HEAD']);
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
+let lastApiFailure = null;
+let lastApiSuccess = null;
+
+function isLocalPreviewHost() {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+
+  return ['localhost', '127.0.0.1', '0.0.0.0'].includes(window.location.hostname);
+}
+
+export function getApiEnvironmentStatus() {
+  const usingRelativeApi = !API_BASE_URL;
+  const productionLikeHost = import.meta.env.PROD && !isLocalPreviewHost();
+
+  return {
+    baseUrl: API_BASE_URL || (typeof window === 'undefined' ? '' : window.location.origin),
+    configuredBaseUrl: API_BASE_URL,
+    usingRelativeApi,
+    missingProductionBaseUrl: productionLikeHost && usingRelativeApi,
+    timeoutMs: API_REQUEST_TIMEOUT_MS,
+    safeRetryAttempts: API_SAFE_RETRY_ATTEMPTS
+  };
+}
 
 function buildUrl(path) {
   if (!path.startsWith('/')) {
@@ -66,37 +91,113 @@ function getRetryDelay(attempt, response) {
     }
   }
 
-  return Math.min(300 * 2 ** attempt, 1800);
+  const jitter = Math.floor(Math.random() * 125);
+  return Math.min(300 * 2 ** attempt + jitter, 1800);
 }
 
-function createNetworkError(error, requestId) {
+function createNetworkError(error, requestId, { timedOut = false } = {}) {
   const requestError = new Error(
-    error.name === 'AbortError'
+    timedOut || error.name === 'AbortError'
       ? 'Request timed out. Please try again.'
       : 'Unable to reach Transferly. Please check your connection.'
   );
-  requestError.code = error.name === 'AbortError' ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR';
+  requestError.code = timedOut || error.name === 'AbortError' ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR';
   requestError.requestId = requestId;
   return requestError;
 }
 
+function shouldReportMissingProductionApi(path, response) {
+  return (
+    path.startsWith('/api/') &&
+    response?.status === 404 &&
+    getApiEnvironmentStatus().missingProductionBaseUrl
+  );
+}
+
+function logApiFailure(event) {
+  lastApiFailure = {
+    path: event.path,
+    method: event.method,
+    status: event.status || null,
+    code: event.code || null,
+    requestId: event.requestId || null,
+    attempt: event.attempt ?? null,
+    retrying: Boolean(event.retrying),
+    durationMs: typeof event.durationMs === 'number' ? Math.round(event.durationMs) : null,
+    at: new Date().toISOString()
+  };
+
+  if (!API_DEBUG && event.status && event.status < 500 && event.code !== 'API_BASE_URL_MISSING') {
+    return;
+  }
+
+  const payload = {
+    path: event.path,
+    method: event.method,
+    status: event.status || null,
+    code: event.code || null,
+    requestId: event.requestId || null,
+    attempt: event.attempt ?? null,
+    retrying: Boolean(event.retrying),
+    durationMs: typeof event.durationMs === 'number' ? Math.round(event.durationMs) : null,
+    apiBaseConfigured: Boolean(API_BASE_URL)
+  };
+
+  console.warn('[Transferly API] Request did not complete cleanly', payload);
+}
+
+function recordApiSuccess(event) {
+  lastApiSuccess = {
+    path: event.path,
+    method: event.method,
+    status: event.status || null,
+    requestId: event.requestId || null,
+    durationMs: typeof event.durationMs === 'number' ? Math.round(event.durationMs) : null,
+    at: new Date().toISOString()
+  };
+}
+
+export function getApiDiagnostics() {
+  return {
+    environment: getApiEnvironmentStatus(),
+    lastFailure: lastApiFailure,
+    lastSuccess: lastApiSuccess
+  };
+}
+
 export function getStoredToken() {
-  const currentToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
-  if (currentToken) {
-    return currentToken;
-  }
+  try {
+    const currentToken = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (currentToken) {
+      return currentToken;
+    }
 
-  const legacyToken = window.localStorage.getItem(LEGACY_TOKEN_STORAGE_KEY);
-  if (legacyToken) {
-    window.localStorage.setItem(TOKEN_STORAGE_KEY, legacyToken);
-    return legacyToken;
-  }
+    const legacyToken = window.localStorage.getItem(LEGACY_TOKEN_STORAGE_KEY);
+    if (legacyToken) {
+      try {
+        window.localStorage.setItem(TOKEN_STORAGE_KEY, legacyToken);
+      } catch (storageError) {
+        // Storage is full or unavailable - still return token for this session
+        console.warn('[API] Could not migrate legacy token to new storage', storageError);
+      }
+      return legacyToken;
+    }
 
-  return null;
+    return null;
+  } catch (error) {
+    // localStorage unavailable (private mode, permissions, etc.)
+    console.warn('[API] localStorage.getItem failed', error);
+    return null;
+  }
 }
 
 export function getStoredAdminToken() {
-  return window.localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || null;
+  try {
+    return window.localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || null;
+  } catch (error) {
+    console.warn('[API] localStorage.getItem failed for admin token', error);
+    return null;
+  }
 }
 
 export function setStoredToken(token) {
@@ -105,22 +206,67 @@ export function setStoredToken(token) {
     return;
   }
 
-  window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  try {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch (error) {
+    // Storage is full or unavailable
+    if (error.name === 'QuotaExceededError') {
+      console.warn('[API] localStorage quota exceeded, clearing old cache', error);
+      try {
+        // Try to clear old cache entries to make room
+        window.localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
+        window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      } catch (retryError) {
+        console.error('[API] Could not store token even after clearing cache', retryError);
+      }
+    } else if (error.name === 'SecurityError') {
+      // Private/incognito mode - session-only is acceptable
+      console.warn('[API] localStorage unavailable (private mode), using session-only mode', error);
+    } else {
+      console.error('[API] Unexpected storage error', error);
+    }
+  }
 }
 
 export function setStoredAdminToken(token) {
   if (!token) {
-    window.localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    try {
+      window.localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+    } catch (error) {
+      console.warn('[API] localStorage.removeItem failed', error);
+    }
     return;
   }
 
-  window.localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token);
+  try {
+    window.localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, token);
+  } catch (error) {
+    if (error.name === 'QuotaExceededError') {
+      console.warn('[API] localStorage quota exceeded', error);
+    } else if (error.name === 'SecurityError') {
+      console.warn('[API] localStorage unavailable (private mode)', error);
+    } else {
+      console.error('[API] Unexpected storage error', error);
+    }
+  }
 }
 
 export function clearStoredToken() {
-  window.localStorage.removeItem(TOKEN_STORAGE_KEY);
-  window.localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
-  window.localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+  try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch (error) {
+    console.warn('[API] Could not remove token', error);
+  }
+  try {
+    window.localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+  } catch (error) {
+    console.warn('[API] Could not remove admin token', error);
+  }
+  try {
+    window.localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+  } catch (error) {
+    console.warn('[API] Could not remove legacy token', error);
+  }
 }
 
 function getStoredTokenForPath(path) {
@@ -153,6 +299,7 @@ function createRequestId() {
 
 function createRequestSignal(parentSignal) {
   const controller = new AbortController();
+  let timedOut = false;
   const abort = () => controller.abort();
 
   if (parentSignal?.aborted) {
@@ -161,10 +308,16 @@ function createRequestSignal(parentSignal) {
     parentSignal?.addEventListener('abort', abort, { once: true });
   }
 
-  const timeout = window.setTimeout(abort, API_REQUEST_TIMEOUT_MS);
+  const timeout = window.setTimeout(() => {
+    timedOut = true;
+    abort();
+  }, API_REQUEST_TIMEOUT_MS);
 
   return {
     signal: controller.signal,
+    didTimeout() {
+      return timedOut;
+    },
     cleanup() {
       window.clearTimeout(timeout);
       parentSignal?.removeEventListener('abort', abort);
@@ -180,16 +333,6 @@ export async function apiRequest(path, options = {}) {
 
   if (!headers.has('X-Request-Id')) {
     headers.set('X-Request-Id', createRequestId());
-  }
-
-  const telegramInitData = getRawTelegramInitData();
-  if (telegramInitData && !headers.has('X-Telegram-Init-Data')) {
-    headers.set('X-Telegram-Init-Data', telegramInitData);
-  }
-
-  const telegramStartParam = getTelegramStartParam();
-  if (telegramStartParam && !headers.has('X-Telegram-Start-Param')) {
-    headers.set('X-Telegram-Start-Param', telegramStartParam);
   }
 
   let body = options.body;
@@ -208,10 +351,12 @@ export async function apiRequest(path, options = {}) {
     ? Math.max(0, Number(retries))
     : (SAFE_RETRY_METHODS.has(method) ? API_SAFE_RETRY_ATTEMPTS : 0);
   const requestId = headers.get('X-Request-Id');
+  const overallStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   let response;
 
   for (let attempt = 0; attempt <= retryAttempts; attempt += 1) {
     const requestSignal = createRequestSignal(parentSignal);
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     try {
       response = await fetch(buildUrl(path), {
@@ -221,14 +366,33 @@ export async function apiRequest(path, options = {}) {
         signal: requestSignal.signal
       });
     } catch (error) {
+      const timedOut = requestSignal.didTimeout();
       requestSignal.cleanup();
 
-      if (attempt < retryAttempts && !parentSignal?.aborted && error.name !== 'AbortError') {
+      if (attempt < retryAttempts && !parentSignal?.aborted) {
+        logApiFailure({
+          path,
+          method,
+          code: timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+          requestId,
+          attempt,
+          retrying: true,
+          durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+        });
         await sleep(getRetryDelay(attempt));
         continue;
       }
 
-      throw createNetworkError(error, requestId);
+      logApiFailure({
+        path,
+        method,
+        code: timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+        requestId,
+        attempt,
+        retrying: false,
+        durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+      });
+      throw createNetworkError(error, requestId, { timedOut });
     }
 
     requestSignal.cleanup();
@@ -242,6 +406,15 @@ export async function apiRequest(path, options = {}) {
       break;
     }
 
+    logApiFailure({
+      path,
+      method,
+      status: response.status,
+      code: 'RETRYABLE_STATUS',
+      requestId,
+      attempt,
+      retrying: true
+    });
     await sleep(getRetryDelay(attempt, response));
   }
 
@@ -249,27 +422,67 @@ export async function apiRequest(path, options = {}) {
   const responseRequestId = response.headers.get('x-request-id') || payload?.requestId || requestId;
 
   if (!response.ok) {
-    const error = new Error(
-      payload?.error?.message ||
-        payload?.message ||
-        `Request failed with status ${response.status}`
-    );
+    const missingApiBaseUrl = shouldReportMissingProductionApi(path, response);
+    const message =
+      missingApiBaseUrl
+        ? 'Transferly API URL is not configured for this Mini App deployment.'
+        : payload?.error?.message || payload?.message || `Request failed with status ${response.status}`;
+    const error = new Error(message);
     error.status = response.status;
     error.payload = payload;
-    error.code = payload?.code;
+    error.code = missingApiBaseUrl ? 'API_BASE_URL_MISSING' : payload?.error?.code || payload?.code || null;
+    error.retryAfter =
+      response.headers.get('retry-after') ||
+      payload?.retryAfter ||
+      payload?.error?.retryAfter ||
+      payload?.recovery?.retryAfter ||
+      null;
+    error.classification = payload?.classification || payload?.error?.classification || null;
+    error.retryable = Boolean(payload?.retryable ?? payload?.recovery?.retryable ?? false);
+    error.recovery = payload?.recovery || payload?.error?.recovery || null;
     error.requestId = responseRequestId;
+    logApiFailure({
+      path,
+      method,
+      status: response.status,
+      code: error.code,
+      requestId: responseRequestId,
+      retrying: false
+    });
     throw error;
   }
+
+  recordApiSuccess({
+    path,
+    method,
+    status: response.status,
+    requestId: responseRequestId,
+    durationMs: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - overallStartedAt
+  });
 
   return payload;
 }
 
-export function getBootstrap() {
-  return apiRequest('/api/bootstrap');
+export function getApiHealth(options = {}) {
+  return apiRequest('/health', {
+    retries: 2,
+    ...options
+  });
 }
 
-export function getMe() {
-  return apiRequest('/api/me');
+export function getClientHealth(options = {}) {
+  return apiRequest('/api/health/client', {
+    retries: 2,
+    ...options
+  });
+}
+
+export function getBootstrap(options = {}) {
+  return apiRequest('/api/bootstrap', options);
+}
+
+export function getMe(options = {}) {
+  return apiRequest('/api/me', options);
 }
 
 export function getMiniAppCommandCenter() {
@@ -401,6 +614,108 @@ export function listPaymentProviderInvoiceFeatures() {
 
 export function getPaymentProviderBalance(provider) {
   return apiRequest(`/api/admin/payment-providers/${encodeURIComponent(provider)}/balance`);
+}
+
+function buildProviderPath(provider, suffix = '') {
+  const basePath = `/api/providers/${encodeURIComponent(provider)}`;
+  return suffix ? `${basePath}/${suffix}` : basePath;
+}
+
+export function listProviderCapabilities() {
+  return apiRequest('/api/providers');
+}
+
+export function getProviderCapability(provider) {
+  return apiRequest(buildProviderPath(provider));
+}
+
+export function listProviderReadiness() {
+  return apiRequest('/api/providers/readiness');
+}
+
+export function getProviderReadiness(provider) {
+  return apiRequest(buildProviderPath(provider, 'readiness'));
+}
+
+export function getProviderHealth(provider) {
+  return apiRequest(buildProviderPath(provider, 'health'));
+}
+
+export function getProviderStatus(provider) {
+  return apiRequest(buildProviderPath(provider, 'status'));
+}
+
+export function getProviderDashboard(provider) {
+  return apiRequest(buildProviderPath(provider, 'dashboard'));
+}
+
+export function getProviderResource(provider, resource, params = {}) {
+  const resourcePath = String(resource || '').trim().replace(/^\/+/, '');
+  if (!resourcePath) {
+    return getProviderDashboard(provider);
+  }
+
+  return apiRequest(`${buildProviderPath(provider, resourcePath)}${buildQuery(params)}`);
+}
+
+export function preflightProviderAction(provider, operation) {
+  return apiRequest(`${buildProviderPath(provider, 'actions')}/${encodeURIComponent(operation)}/preflight`);
+}
+
+export function listProviderLanes(provider) {
+  return apiRequest(buildProviderPath(provider, 'lanes'));
+}
+
+export function getProviderLane(provider, laneId) {
+  return apiRequest(`${buildProviderPath(provider, 'lanes')}/${encodeURIComponent(laneId)}`);
+}
+
+export function listProviderInvoices(provider, params = {}) {
+  return apiRequest(`${buildProviderPath(provider, 'invoices')}${buildQuery(params)}`);
+}
+
+export function previewProviderInvoice(provider, payload) {
+  return apiRequest(buildProviderPath(provider, 'invoices/preview'), {
+    method: 'POST',
+    body: payload
+  });
+}
+
+export function createProviderInvoice(provider, payload) {
+  return apiRequest(buildProviderPath(provider, 'invoices'), {
+    method: 'POST',
+    body: payload
+  });
+}
+
+export function listProviderPayouts(provider, params = {}) {
+  return apiRequest(`${buildProviderPath(provider, 'payouts')}${buildQuery(params)}`);
+}
+
+export function previewProviderPayout(provider, payload) {
+  return apiRequest(buildProviderPath(provider, 'payouts/preview'), {
+    method: 'POST',
+    body: payload
+  });
+}
+
+export function createProviderPayout(provider, payload = {}) {
+  const { idempotencyKey, ...body } = payload;
+  return apiRequest(buildProviderPath(provider, 'payouts'), {
+    method: 'POST',
+    headers: {
+      'Idempotency-Key': idempotencyKey || createIdempotencyKey(`provider-payout:${provider}`)
+    },
+    body
+  });
+}
+
+export function getProviderScopedBalance(provider, params = {}) {
+  return apiRequest(`${buildProviderPath(provider, 'balance')}${buildQuery(params)}`);
+}
+
+export function listProviderActivity(provider, params = {}) {
+  return apiRequest(`${buildProviderPath(provider, 'activity')}${buildQuery(params)}`);
 }
 
 export function listStripeConnectedAccounts(params = {}) {

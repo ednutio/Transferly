@@ -3,29 +3,10 @@ const { profileRepository } = require('../repositories/profileRepository');
 const { telegramRepository } = require('../repositories/telegramRepository');
 const { userRepository } = require('../repositories/userRepository');
 const { AppError } = require('../utils/errors');
+const { pointLedgerService } = require('./pointLedgerService');
 const { referralService } = require('./referralService');
 const { slipcraftReceiptService } = require('./slipcraftReceiptService');
 const { slipcraftUserService } = require('./slipcraftUserService');
-
-const MINI_APP_SECTIONS = {
-  home: '',
-  dashboard: '',
-  invoices: 'invoices',
-  payouts: 'payouts',
-  activity: 'activity',
-  analytics: 'analytics',
-  clients: 'clients',
-  risk: 'risk',
-  security: 'security',
-  wallet: 'wallet',
-  support: 'support',
-  profile: 'profile',
-  ops: 'ops',
-  generate: 'invoices',
-  studio: 'invoices',
-  vault: 'activity',
-  history: 'activity'
-};
 
 function parseTelegramCommand(text) {
   const trimmed = String(text || '').trim();
@@ -37,51 +18,25 @@ function parseTelegramCommand(text) {
   };
 }
 
-function buildMiniAppUrl(section = 'home') {
-  const mappedSection = MINI_APP_SECTIONS[section] ?? MINI_APP_SECTIONS.home;
+function buildMiniAppUrl(_section = 'home') {
   const url = new URL(config.TELEGRAM_MINI_APP_URL);
-  const basePath = url.pathname.replace(/\/+$/, '');
-  url.pathname = mappedSection ? `${basePath}/${mappedSection}` : basePath || '/miniapp';
-  url.searchParams.set('startapp', section);
+  if (url.pathname === '/' && !url.search && !url.hash) {
+    return url.origin;
+  }
   return url.toString();
 }
 
 function buildMiniAppLaunchPayload() {
+  const launchUrl = buildMiniAppUrl('dashboard');
   const launchButtons = [
-    { text: 'Open Dashboard', section: 'dashboard', url: buildMiniAppUrl('dashboard') },
-    { text: 'Invoices', section: 'invoices', url: buildMiniAppUrl('invoices') },
-    { text: 'Payouts', section: 'payouts', url: buildMiniAppUrl('payouts') },
-    { text: 'Activity', section: 'activity', url: buildMiniAppUrl('activity') },
-    { text: 'Wallet', section: 'wallet', url: buildMiniAppUrl('wallet') },
-    { text: 'Analytics', section: 'analytics', url: buildMiniAppUrl('analytics') },
-    { text: 'Clients', section: 'clients', url: buildMiniAppUrl('clients') },
-    { text: 'Risk', section: 'risk', url: buildMiniAppUrl('risk') },
-    { text: 'Security', section: 'security', url: buildMiniAppUrl('security') },
-    { text: 'Support', section: 'support', url: buildMiniAppUrl('support') }
+    { text: 'Open Transferly', section: 'dashboard', url: launchUrl }
   ];
 
   return {
     launch_buttons: launchButtons,
     reply_markup: {
       inline_keyboard: [
-        [{ text: 'Open Dashboard', web_app: { url: buildMiniAppUrl('dashboard') } }],
-        [
-          { text: 'Invoices', web_app: { url: buildMiniAppUrl('invoices') } },
-          { text: 'Payouts', web_app: { url: buildMiniAppUrl('payouts') } }
-        ],
-        [
-          { text: 'Activity', web_app: { url: buildMiniAppUrl('activity') } },
-          { text: 'Wallet', web_app: { url: buildMiniAppUrl('wallet') } }
-        ],
-        [
-          { text: 'Analytics', web_app: { url: buildMiniAppUrl('analytics') } },
-          { text: 'Clients', web_app: { url: buildMiniAppUrl('clients') } }
-        ],
-        [
-          { text: 'Risk', web_app: { url: buildMiniAppUrl('risk') } },
-          { text: 'Security', web_app: { url: buildMiniAppUrl('security') } }
-        ],
-        [{ text: 'Support', web_app: { url: buildMiniAppUrl('support') } }]
+        [{ text: 'Open Transferly', web_app: { url: launchUrl } }]
       ]
     }
   };
@@ -136,13 +91,29 @@ async function handleGenerateReceipt(account, parsedCommand) {
   const type = parsedCommand.args[0] || 'bank';
   const rawDetails = parsedCommand.args.slice(1).join(' ');
   const details = parseReceiptDetails(rawDetails);
-  const result = await slipcraftReceiptService.generateReceipt({
-    userId: account.userId,
-    type,
-    title: `Telegram ${String(type).toUpperCase()} Receipt`,
-    summary: 'Generated from Telegram bot.',
-    details
-  });
+  let result;
+  try {
+    result = await slipcraftReceiptService.generateReceipt({
+      userId: account.userId,
+      serviceSlug: details.service,
+      type,
+      title: `Telegram ${String(type).toUpperCase()} Test Record`,
+      summary: 'Generated from Telegram bot sandbox tooling.',
+      details
+    });
+  } catch (error) {
+    if (error?.code === 'LEGACY_RECEIPT_GENERATION_DISABLED') {
+      return {
+        ok: false,
+        message: error.message,
+        data: {
+          code: error.code,
+          next_step: 'Use the verified transaction-record order flow or the faker-data sandbox service.'
+        }
+      };
+    }
+    throw error;
+  }
 
   return {
     ok: true,
@@ -192,7 +163,10 @@ async function handleReferral(account) {
 
 async function handleProfile(account) {
   const user = await resolveLinkedUser(account);
-  const profile = await profileRepository.findByUserId(user.id);
+  const [profile, points] = await Promise.all([
+    profileRepository.findByUserId(user.id),
+    pointLedgerService.getBalance(user.id)
+  ]);
 
   return {
     ok: true,
@@ -201,7 +175,7 @@ async function handleProfile(account) {
       user_id: user.id,
       email: user.email,
       name: profile.name,
-      points: profile.points,
+      points,
       referral_code: profile.referralCode,
       telegram_username: profile.telegramUsername
     }
@@ -211,7 +185,7 @@ async function handleProfile(account) {
 async function handleMiniAppLaunch() {
   return {
     ok: true,
-    message: 'Open Transferly as a Telegram Mini App for dashboards, invoices, payouts, wallet, activity, and support.',
+    message: 'Open Transferly in the Telegram Mini App for your dashboard, provider workspaces, support, and account tools.',
     data: buildMiniAppLaunchPayload()
   };
 }

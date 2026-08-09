@@ -61,6 +61,7 @@ const botApps = ecosystemAppNames('bot/ecosystem.config.js');
 const providerContract = loadProviderContract();
 const providerWorkspaces = providerContract?.listProviderWorkspaces?.() || [];
 const expectedProviders = ['paypal', 'stripe', 'wise', 'paystack', 'flutterwave', 'crypto'];
+const allowedProviderStatuses = ['live', 'preview', 'setup', 'unsupported', 'disabled', 'needs-env', 'needs-webhook', 'sandbox-ready'];
 
 addCheck('api ecosystem config exists', fileExists('api/ecosystem.config.js'));
 addCheck('bot ecosystem config exists', fileExists('bot/ecosystem.config.js'));
@@ -69,17 +70,21 @@ addCheck('api ecosystem includes worker process', apiApps.includes('transferly-a
 addCheck('bot ecosystem includes bot process', botApps.includes('transferly-bot'));
 addCheck('api env example exists', fileExists('api/.env.example'));
 addCheck('bot env example exists', fileExists('bot/.env.example'));
+addCheck('miniapp env example exists', fileExists('miniapp/.env.example'));
 [
   'APP_BASE_URL',
   'FRONTEND_URL',
   'REDIS_URL',
   'JWT_SECRET',
   'ADMIN_API_TOKEN',
+  'BOT_API_HMAC_SECRET',
+  'BOT_API_HMAC_REPLAY_STORE',
   'PAYPAL_CLIENT_ID',
   'PAYPAL_CLIENT_SECRET',
   'PAYPAL_WEBHOOK_ID',
   'TELEGRAM_BOT_TOKEN',
   'TELEGRAM_MINI_APP_URL',
+  'GENERATED_ASSET_DOWNLOAD_TTL_SECONDS',
   'CORS_ALLOWED_ORIGINS'
 ].forEach((key) => {
   addCheck(`api env example documents ${key}`, envExampleHas('api/.env.example', key));
@@ -91,6 +96,7 @@ addCheck('bot env example exists', fileExists('bot/.env.example'));
   'API_URL',
   'MINI_APP_URL',
   'ADMIN_API_TOKEN',
+  'API_HMAC_SECRET',
   'BOT_UPDATE_MODE',
   'BOT_WEBHOOK_URL',
   'BOT_WEBHOOK_SECRET',
@@ -99,11 +105,41 @@ addCheck('bot env example exists', fileExists('bot/.env.example'));
   addCheck(`bot env example documents ${key}`, envExampleHas('bot/.env.example', key));
 });
 addCheck('miniapp build script exists', hasScript(miniappPackage, 'build'));
+addCheck('miniapp env example documents VITE_API_BASE_URL', envExampleHas('miniapp/.env.example', 'VITE_API_BASE_URL'));
 addCheck('api test script exists', hasScript(apiPackage, 'test'));
 addCheck('bot test script exists', hasScript(botPackage, 'test'));
 addCheck('workspace verify script exists', hasScript(rootPackage, 'verify'));
 addCheck('workspace production check script exists', hasScript(rootPackage, 'check:production'));
 addCheck('workspace release verification script exists', hasScript(rootPackage, 'verify:release'));
+addCheck('workspace staging verification script exists', hasScript(rootPackage, 'verify:staging'));
+addCheck('workspace Mini App bundle budget script exists', hasScript(rootPackage, 'check:miniapp:bundle'));
+addCheck('workspace secret scan script exists', hasScript(rootPackage, 'scan:secrets'));
+addCheck('staging verification script exists', fileExists('scripts/verify-staging.js'));
+addCheck('Mini App bundle budget script exists', fileExists('scripts/check-miniapp-bundle-budget.js'));
+addCheck('secret scan script exists', fileExists('scripts/scan-secrets.js'));
+addCheck(
+  'release verification includes production readiness',
+  rootPackage.scripts?.['verify:release']?.includes('npm run check:production'),
+  'verify:release should keep the production readiness gate.'
+);
+addCheck(
+  'release verification includes staging readiness',
+  rootPackage.scripts?.['verify:release']?.includes('npm run verify:staging'),
+  'verify:release should keep staging configuration checks visible.'
+);
+addCheck(
+  'release verification includes Mini App bundle budget',
+  rootPackage.scripts?.['verify:release']?.includes('npm run check:miniapp:bundle'),
+  'verify:release should fail when production bundles drift beyond budget.'
+);
+addCheck(
+  'release verification includes secret scan',
+  rootPackage.scripts?.['verify:release']?.includes('npm run scan:secrets'),
+  'verify:release should scan for high-confidence committed secrets.'
+);
+addCheck('api client health route exists', readText('api/start/kernel.js').includes('/api/health/client'));
+addCheck('miniapp client health helper exists', readText('miniapp/src/lib/api.js').includes('getClientHealth'));
+addCheck('miniapp runtime diagnostics exist', readText('miniapp/src/context/MiniAppRuntimeContext.jsx').includes('diagnostics'));
 addCheck('shared provider workspace contract exists', fileExists('shared/providerWorkspaceContract.js'));
 addCheck('bot provider workspace compatibility module exists', fileExists('bot/utils/providerWorkspaces.js'));
 addCheck('bot provider miniapp parity test exists', fileExists('bot/tests/providerMiniappParity.test.js'));
@@ -129,6 +165,15 @@ addCheck(
   'Every provider lane should deep link into /miniapp/services/:slug/:lane'
 );
 addCheck(
+  'provider workspace statuses use explicit release labels',
+  providerWorkspaces.every((workspace) => (
+    allowedProviderStatuses.includes(workspace.status) &&
+    Array.isArray(workspace.lanes) &&
+    workspace.lanes.every((lane) => allowedProviderStatuses.includes(lane.status))
+  )),
+  `Allowed statuses: ${allowedProviderStatuses.join(', ')}`
+);
+addCheck(
   'provider workspace live lanes expose an action or route',
   providerWorkspaces.every((workspace) => (
     Array.isArray(workspace.lanes) &&
@@ -143,6 +188,7 @@ if (process.env.NODE_ENV === 'production') {
     'FRONTEND_URL',
     'REDIS_URL',
     'JWT_SECRET',
+    'BOT_API_HMAC_SECRET',
     'PAYPAL_CLIENT_ID',
     'PAYPAL_CLIENT_SECRET',
     'PAYPAL_WEBHOOK_ID',
@@ -153,12 +199,32 @@ if (process.env.NODE_ENV === 'production') {
     addCheck(`production env ${key}`, Boolean(process.env[key]), `${key} must be set before deployment`);
   });
 
+  addCheck(
+    'production bot API HMAC replay store uses Redis',
+    (process.env.BOT_API_HMAC_REPLAY_STORE || 'redis') === 'redis',
+    'Set BOT_API_HMAC_REPLAY_STORE=redis so bot-to-API request signatures cannot be replayed across API instances.'
+  );
+
+  addCheck(
+    'production miniapp API URL',
+    Boolean(process.env.VITE_API_BASE_URL),
+    'VITE_API_BASE_URL must be set in the Mini App hosting environment before building.'
+  );
+  if (process.env.VITE_API_BASE_URL) {
+    addCheck(
+      'production miniapp API URL uses TLS',
+      /^https:\/\//.test(process.env.VITE_API_BASE_URL),
+      'Use an HTTPS API URL for Telegram Mini App production builds.'
+    );
+  }
+
   [
     'ADMIN_TELEGRAM_ID',
     'ADMIN_TELEGRAM_USERNAME',
     'API_URL',
     'BOT_TOKEN',
-    'ADMIN_API_TOKEN'
+    'ADMIN_API_TOKEN',
+    'API_HMAC_SECRET'
   ].forEach((key) => {
     addCheck(`production bot env ${key}`, Boolean(process.env[key]), `${key} must be set before bot deployment`);
   });

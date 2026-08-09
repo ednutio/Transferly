@@ -49,6 +49,7 @@ const initialSessionState = () => ({
   errors: [],
   menuMessages: [],
   actionHistory: {},
+  callbackRegistry: {},
   lastProvider: null,
   lastLane: null,
   lastFilters: {},
@@ -68,6 +69,10 @@ function ensureSession(ctx) {
     ctx.session.actionHistory =
       ctx.session.actionHistory && typeof ctx.session.actionHistory === 'object'
         ? ctx.session.actionHistory
+        : {};
+    ctx.session.callbackRegistry =
+      ctx.session.callbackRegistry && typeof ctx.session.callbackRegistry === 'object'
+        ? ctx.session.callbackRegistry
         : {};
     ctx.session.lastProvider = ctx.session.lastProvider || null;
     ctx.session.lastLane = ctx.session.lastLane || null;
@@ -157,6 +162,7 @@ function resetSession(ctx) {
   ctx.session.pendingControllers = [];
   ctx.session.flow = null;
   ctx.session.errors = [];
+  ctx.session.callbackRegistry = {};
 }
 
 function rememberProviderContext(ctx, context = {}) {
@@ -225,7 +231,7 @@ function ensureFlow(ctx, name, options = {}) {
 async function safeReset(ctx, reason = 'reset', options = {}) {
   const {
     message = '⚠️ Session expired. Restarting call setup...',
-    menuHint = '📋 Use /menu to start again.',
+    menuHint = 'Use /start to begin again.',
     notify = true
   } = options;
 

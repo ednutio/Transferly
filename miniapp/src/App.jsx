@@ -1,14 +1,16 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useMemo } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
-import { AppContextProvider } from './context/AppContext';
+import { AppContextProvider, useAppContext } from './context/AppContext';
 import { MiniAppRuntimeProvider } from './context/MiniAppRuntimeContext';
 import { TelegramMiniAppProvider } from './context/TelegramMiniAppContext';
+import { ProviderRegistryProvider, ALL_PROVIDERS } from './providers';
 import { AdminRoute } from './components/AdminRoute';
 import { MiniAppRuntimeGate } from './components/MiniAppRuntimeGate';
 import { MiniAppState } from './components/MiniAppState';
 import { RouteErrorBoundary } from './components/RouteErrorBoundary';
 import { RouteTransition } from './components/RouteTransition';
+import { apiConfigValidator } from './lib/apiConfigValidator';
 import {
   getProviderWorkspaceRoute,
   isProviderLaneSupported,
@@ -30,6 +32,48 @@ function RouteFallback() {
       description="Preparing provider tools, wallet controls, activity history, and secure Telegram-ready navigation."
     />
   );
+}
+
+function ApiConfigurationDiagnostics() {
+  const diagnostics = useMemo(() => apiConfigValidator.reportDiagnostics(), []);
+
+  // If there are critical issues in production, show them
+  if (diagnostics.issues && diagnostics.issues.length > 0) {
+    const hasCritical = diagnostics.issues.some(issue => issue.severity === 'critical');
+
+    if (hasCritical) {
+      return (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-[420px] rounded-[20px] border border-red-500 bg-red-50 p-6 shadow-2xl">
+            <h1 className="text-xl font-black text-red-700">Configuration Error</h1>
+            <p className="mt-2 text-sm text-red-600">
+              Transferly Mini App cannot start due to missing configuration.
+            </p>
+
+            <div className="mt-4 space-y-3">
+              {diagnostics.issues.map((issue) => (
+                <div key={issue.code} className="rounded-[12px] border border-red-300 bg-white p-3">
+                  <p className="text-xs font-black text-red-700">{issue.code}</p>
+                  <p className="mt-1 text-xs text-red-600">{issue.details}</p>
+                  {issue.fix && (
+                    <p className="mt-2 text-xs font-semibold text-red-700">
+                      <span className="font-black">Fix:</span> {issue.fix}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <p className="mt-4 text-[11px] text-red-600">
+              Environment: {diagnostics.environment?.baseUrl || 'unknown'} | API: {diagnostics.environment?.configuredBaseUrl || 'not configured'}
+            </p>
+          </div>
+        </div>
+      );
+    }
+  }
+
+  return null;
 }
 
 function MiniAppRedirect({ to }) {
@@ -141,32 +185,51 @@ function AppFrame() {
   const location = useLocation();
 
   return (
-    <RouteErrorBoundary resetKey={location.pathname}>
-      <MiniAppRuntimeGate>
-        <RouteTransition>
-          {(transitionLocation) => (
-            <Suspense fallback={<RouteFallback />}>
-              <AppRoutes location={transitionLocation} />
-            </Suspense>
-          )}
-        </RouteTransition>
-      </MiniAppRuntimeGate>
-      <Toaster position="top-right" />
-    </RouteErrorBoundary>
+    <>
+      <ApiConfigurationDiagnostics />
+      <RouteErrorBoundary resetKey={location.pathname}>
+        <MiniAppRuntimeGate>
+          <RouteTransition>
+            {(transitionLocation) => (
+              <Suspense fallback={<RouteFallback />}>
+                <AppRoutes location={transitionLocation} />
+              </Suspense>
+            )}
+          </RouteTransition>
+        </MiniAppRuntimeGate>
+        <Toaster position="top-right" />
+      </RouteErrorBoundary>
+    </>
+  );
+}
+
+function RuntimeProviderRegistry({ children }) {
+  const { providerCapabilities, providerCapabilitiesLoaded } = useAppContext();
+
+  return (
+    <ProviderRegistryProvider
+      initialProviders={ALL_PROVIDERS}
+      runtimeCapabilities={providerCapabilities}
+      runtimeCapabilitiesLoaded={providerCapabilitiesLoaded}
+    >
+      {children}
+    </ProviderRegistryProvider>
   );
 }
 
 function App() {
   return (
-    <AppContextProvider>
-      <TelegramMiniAppProvider>
+    <TelegramMiniAppProvider>
+      <AppContextProvider>
         <MiniAppRuntimeProvider>
-          <Router>
-            <AppFrame />
-          </Router>
+          <RuntimeProviderRegistry>
+            <Router future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+              <AppFrame />
+            </Router>
+          </RuntimeProviderRegistry>
         </MiniAppRuntimeProvider>
-      </TelegramMiniAppProvider>
-    </AppContextProvider>
+      </AppContextProvider>
+    </TelegramMiniAppProvider>
   );
 }
 

@@ -61,7 +61,7 @@ function hasCapability(access = {}, capability = CAPABILITIES.PUBLIC) {
 
 function getCommandCapability(command) {
   const name = String(command || "").replace(/^\//, "").toLowerCase();
-  if (["start", "menu", "miniapp", "help", "whoami", "cancel"].includes(name)) return CAPABILITIES.PUBLIC;
+  if (["start", "app", "help", "support", "status", "terms", "privacy", "menu", "miniapp", "notifications", "settings", "whoami", "cancel"].includes(name)) return CAPABILITIES.PUBLIC;
   if (["services", "receipt", "providers", "provider", "paypal", "stripe", "wise", "paystack", "flutterwave", "crypto"].includes(name)) {
     return CAPABILITIES.SERVICES_USE;
   }
@@ -73,14 +73,37 @@ function getCommandCapability(command) {
   if (["approve_payout", "reject_payout", "cancel_unclaimed", "release_invoice"].includes(name)) {
     return CAPABILITIES.PAYMENTS_MUTATE;
   }
-  if (["status", "bot_ops", "clients", "security"].includes(name)) return CAPABILITIES.SYSTEM_STATUS;
+  if (["bot_ops", "clients", "security"].includes(name)) return CAPABILITIES.SYSTEM_STATUS;
   if (["users"].includes(name)) return CAPABILITIES.USERS_MANAGE;
   return CAPABILITIES.PUBLIC;
 }
 
 function getActionCapability(action) {
   const value = String(action || "");
-  if (!value || ["BACK", "MENU", "HELP", "WHOAMI", "CANCEL", "MENU_SUPPORT"].includes(value)) return CAPABILITIES.PUBLIC;
+  if (
+    !value ||
+    [
+      "BACK",
+      "MENU",
+      "APP",
+      "HELP",
+      "SUPPORT",
+      "SUPPORT_ACCOUNT",
+      "SUPPORT_PAYMENT",
+      "SUPPORT_TECHNICAL",
+      "SUPPORT_CONTACT",
+      "TERMS",
+      "PRIVACY",
+      "WHOAMI",
+      "CANCEL",
+      "MENU_SUPPORT",
+      "STATUS",
+      "HEALTH",
+      "NOTIFICATIONS",
+      "SETTINGS",
+    ].includes(value)
+  ) return CAPABILITIES.PUBLIC;
+  if (value === "ACCOUNT") return CAPABILITIES.ACCOUNT_READ;
   if (
     value.startsWith("GROUP:") ||
     value.startsWith("SERVICE:") ||
@@ -105,9 +128,8 @@ function getActionCapability(action) {
     return CAPABILITIES.SERVICES_USE;
   }
   if (["PROFILE", "BALANCE", "RECEIPTS", "REFERRAL", "MENU_ACCOUNT"].includes(value)) return CAPABILITIES.ACCOUNT_READ;
-  if (value === "HEALTH") return CAPABILITIES.HEALTH_READ;
   if (
-    ["STATUS", "BOT_OPS", "BOT_ANALYTICS", "SUBSCRIPTION_ALERTS", "PAYMENT_AUDIT", "CLIENTS", "SECURITY", "MENU_ADMIN"].includes(value) ||
+    ["BOT_OPS", "BOT_ANALYTICS", "SUBSCRIPTION_ALERTS", "PAYMENT_AUDIT", "CLIENTS", "SECURITY", "MENU_ADMIN"].includes(value) ||
     value.startsWith("ALERT_") ||
     value.startsWith("PAY_AUDIT_F:") ||
     value.startsWith("EXPORT_")

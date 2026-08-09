@@ -16,6 +16,12 @@ export const providerWorkspaceLaneDefinitions = [
     description: 'Provider-aware notification and receipt detail builder.'
   },
   {
+    id: 'readiness',
+    label: 'Readiness',
+    shortLabel: 'Ready',
+    description: 'Environment, webhook, operation, and provider setup readiness.'
+  },
+  {
     id: 'invoices',
     label: 'Collections',
     shortLabel: 'Collect',
@@ -43,7 +49,31 @@ export const providerWorkspaceLaneDefinitions = [
     id: 'payments',
     label: 'Payments',
     shortLabel: 'Payments',
-    description: 'Payment collection, hosted payment surfaces, and payment state tracking.'
+    description: 'Payment captures, authorizations, refunds, voids, lookup, and payment timeline readiness.'
+  },
+  {
+    id: 'orders',
+    label: 'Orders',
+    shortLabel: 'Orders',
+    description: 'Checkout order creation, approval readiness, capture status, and buyer/payment summaries.'
+  },
+  {
+    id: 'transactions',
+    label: 'Transactions',
+    shortLabel: 'Search',
+    description: 'Provider transaction search, ledger reconciliation, and linked invoice, payout, payment, order, refund, or dispute records.'
+  },
+  {
+    id: 'webhooks',
+    label: 'Webhooks',
+    shortLabel: 'Hooks',
+    description: 'Webhook configuration, signature verification status, delivery health, dead-letter posture, and linked records.'
+  },
+  {
+    id: 'disputes',
+    label: 'Disputes',
+    shortLabel: 'Disputes',
+    description: 'Dispute status, amount at risk, evidence deadlines, linked records, notes, and audit trail readiness.'
   },
   {
     id: 'billing',
@@ -82,6 +112,12 @@ export const providerWorkspaceLaneDefinitions = [
     description: 'Recipient checks, quote constraints, identity posture, and compliance readiness.'
   },
   {
+    id: 'risk',
+    label: 'Risk',
+    shortLabel: 'Risk',
+    description: 'Risk flags, stale records, duplicate payout warnings, and manual review posture.'
+  },
+  {
     id: 'collections',
     label: 'Collections',
     shortLabel: 'Collect',
@@ -94,6 +130,12 @@ export const providerWorkspaceLaneDefinitions = [
     description: 'Customer records, reusable recipients, payment profiles, and customer activity.'
   },
   {
+    id: 'recipients',
+    label: 'Recipients',
+    shortLabel: 'Recipients',
+    description: 'Provider-aware payout recipients, verification posture, country, currency, and transaction history.'
+  },
+  {
     id: 'virtual-accounts',
     label: 'Virtual Accounts',
     shortLabel: 'Accounts',
@@ -104,6 +146,18 @@ export const providerWorkspaceLaneDefinitions = [
     label: 'Subscriptions',
     shortLabel: 'Subs',
     description: 'Recurring charge setup, subscription lifecycle, and billing cadence readiness.'
+  },
+  {
+    id: 'tokens',
+    label: 'Tokens',
+    shortLabel: 'Tokens',
+    description: 'Payment method tokenization readiness, vault capability checks, permissions, and secure display rules.'
+  },
+  {
+    id: 'fx',
+    label: 'FX',
+    shortLabel: 'FX',
+    description: 'Currency support, conversion estimates, quote timing, fees, and provider settlement disclaimers.'
   },
   {
     id: 'transfers',
@@ -140,6 +194,18 @@ export const providerWorkspaceLaneDefinitions = [
     label: 'Developer',
     shortLabel: 'Dev',
     description: 'Webhook setup, traceability, idempotency guidance, and operator tools for provider integrations.'
+  },
+  {
+    id: 'api-logs',
+    label: 'API Logs',
+    shortLabel: 'API Logs',
+    description: 'Provider request traceability, webhook delivery posture, and integration diagnostics.'
+  },
+  {
+    id: 'settings',
+    label: 'Settings',
+    shortLabel: 'Settings',
+    description: 'Provider environment, secrets readiness, currencies, limits, notifications, and support links.'
   }
 ];
 
@@ -204,7 +270,7 @@ const providerManifestSeeds = [
     id: 'paypal',
     slug: 'paypal',
     displayName: 'PayPal',
-    shortDescription: 'Hosted invoices, official payouts, verified webhooks, and provider activity managed from Transferly.',
+    shortDescription: 'Transferly operations workspace for PayPal invoices, payouts, payments, orders, transactions, webhooks, disputes, subscriptions, tokens, and FX readiness.',
     logoAsset: '/brand-logos/paypal.png',
     iconLabel: 'PP',
     brand: {
@@ -233,8 +299,8 @@ const providerManifestSeeds = [
     docsUrl: 'https://developer.paypal.com/docs/api/overview/',
     supportUrl: 'https://developer.paypal.com/support/',
     environmentSupport: ['sandbox', 'production'],
-    supportedLanes: ['overview', 'custom-details', 'invoices', 'payouts', 'wallet', 'activity', 'developer'],
-    capabilities: ['Hosted invoices', 'Official payouts', 'Verified webhooks', 'Provider activity', 'Developer tools'],
+    supportedLanes: ['overview', 'invoices', 'payouts', 'payments', 'orders', 'transactions', 'webhooks', 'disputes', 'subscriptions', 'tokens', 'fx', 'developer', 'settings'],
+    capabilities: ['Invoicing API', 'Payouts API', 'Payments readiness', 'Orders readiness', 'Transaction Search readiness', 'Verified webhooks', 'Disputes readiness', 'Subscriptions readiness', 'Payment token readiness', 'FX readiness'],
     status: 'live',
     featureFlags: {
       providerWorkspaceFoundation: true,
@@ -243,6 +309,41 @@ const providerManifestSeeds = [
       balanceLookup: false,
       webhookActivity: true,
       developerTools: true
+    },
+    laneSupport: {
+      invoices: 'live',
+      payouts: 'live',
+      payments: 'preview',
+      orders: 'preview',
+      transactions: 'preview',
+      webhooks: 'live',
+      disputes: 'preview',
+      subscriptions: 'preview',
+      tokens: 'preview',
+      fx: 'preview',
+      developer: 'live',
+      settings: 'live'
+    },
+    laneOverrides: {
+      invoices: {
+        label: 'Invoices',
+        shortLabel: 'Invoices',
+        description: 'PayPal invoice preview, creation, sending, status refresh, timeline, and friendly status mapping through Transferly.'
+      },
+      payouts: {
+        label: 'Payouts',
+        shortLabel: 'Payouts',
+        description: 'PayPal payout preview, idempotent submission, batch tracking, risk checks, and lifecycle posture through Transferly.'
+      },
+      webhooks: {
+        description: 'PayPal webhook readiness, sanitized delivery metadata, signature verification posture, and linked operational records.'
+      },
+      developer: {
+        description: 'PayPal API traceability, idempotency, audit logging, webhook verification, and setup guidance.'
+      },
+      settings: {
+        description: 'PayPal environment mode, required configuration readiness, webhook status, supported currencies, and docs links.'
+      }
     }
   },
   {
@@ -260,7 +361,7 @@ const providerManifestSeeds = [
     docsUrl: 'https://docs.stripe.com/connect',
     supportUrl: 'https://support.stripe.com/',
     environmentSupport: ['test', 'live'],
-    supportedLanes: ['overview', 'payments', 'billing', 'connect', 'activity', 'developer'],
+    supportedLanes: ['overview', 'readiness', 'payments', 'billing', 'connect', 'wallet', 'activity', 'customers', 'recipients', 'risk', 'developer', 'api-logs', 'settings'],
     includeLauncherLanes: false,
     capabilities: ['Payments', 'Billing', 'Connect', 'Platform balance', 'Signed webhooks'],
     status: 'live',
@@ -274,10 +375,17 @@ const providerManifestSeeds = [
     },
     laneSupport: {
       payments: 'live',
+      readiness: 'live',
       billing: 'preview',
       connect: 'live',
+      wallet: 'live',
       activity: 'live',
-      developer: 'preview'
+      customers: 'preview',
+      recipients: 'preview',
+      risk: 'preview',
+      developer: 'preview',
+      'api-logs': 'preview',
+      settings: 'preview'
     },
     laneOverrides: {
       payments: {
@@ -309,7 +417,7 @@ const providerManifestSeeds = [
     docsUrl: 'https://docs.wise.com/api-docs/',
     supportUrl: 'https://wise.com/help/',
     environmentSupport: ['sandbox', 'production'],
-    supportedLanes: ['overview', 'receive', 'send', 'balances', 'activity', 'compliance'],
+    supportedLanes: ['overview', 'readiness', 'receive', 'send', 'balances', 'activity', 'recipients', 'risk', 'compliance', 'api-logs', 'settings'],
     includeLauncherLanes: false,
     capabilities: ['Receive', 'Send', 'Balances', 'Quotes', 'Compliance'],
     status: 'setup',
@@ -321,11 +429,16 @@ const providerManifestSeeds = [
       webhookActivity: false
     },
     laneSupport: {
+      readiness: 'setup',
       receive: 'setup',
       send: 'setup',
       balances: 'setup',
       activity: 'setup',
-      compliance: 'setup'
+      recipients: 'setup',
+      risk: 'setup',
+      compliance: 'setup',
+      'api-logs': 'setup',
+      settings: 'setup'
     },
     laneOverrides: {
       receive: {
@@ -354,7 +467,7 @@ const providerManifestSeeds = [
     docsUrl: 'https://paystack.com/docs/',
     supportUrl: 'https://paystack.com/support/',
     environmentSupport: ['test', 'live'],
-    supportedLanes: ['overview', 'collections', 'customers', 'virtual-accounts', 'subscriptions', 'activity', 'developer'],
+    supportedLanes: ['overview', 'readiness', 'collections', 'customers', 'virtual-accounts', 'subscriptions', 'transfers', 'recipients', 'activity', 'risk', 'developer', 'api-logs', 'settings'],
     includeLauncherLanes: false,
     capabilities: ['Collections', 'Customers', 'Virtual accounts', 'Subscriptions', 'Webhooks'],
     status: 'setup',
@@ -367,12 +480,18 @@ const providerManifestSeeds = [
       developerTools: false
     },
     laneSupport: {
+      readiness: 'setup',
       collections: 'setup',
       customers: 'setup',
       'virtual-accounts': 'setup',
       subscriptions: 'setup',
+      transfers: 'setup',
+      recipients: 'setup',
       activity: 'setup',
-      developer: 'setup'
+      risk: 'setup',
+      developer: 'setup',
+      'api-logs': 'setup',
+      settings: 'setup'
     },
     laneOverrides: {
       collections: {
@@ -398,7 +517,7 @@ const providerManifestSeeds = [
     docsUrl: 'https://developer.flutterwave.com/docs',
     supportUrl: 'https://flutterwave.com/us/support',
     environmentSupport: ['test', 'live'],
-    supportedLanes: ['overview', 'collections', 'transfers', 'settlements', 'refunds', 'activity', 'developer'],
+    supportedLanes: ['overview', 'readiness', 'collections', 'transfers', 'settlements', 'refunds', 'activity', 'customers', 'recipients', 'risk', 'developer', 'api-logs', 'settings'],
     includeLauncherLanes: false,
     capabilities: ['Collections', 'Transfers', 'Settlements', 'Refunds', 'Webhooks'],
     status: 'setup',
@@ -411,12 +530,18 @@ const providerManifestSeeds = [
       developerTools: false
     },
     laneSupport: {
+      readiness: 'setup',
       collections: 'setup',
       transfers: 'setup',
       settlements: 'setup',
       refunds: 'setup',
+      customers: 'setup',
+      recipients: 'setup',
       activity: 'setup',
-      developer: 'setup'
+      risk: 'setup',
+      developer: 'setup',
+      'api-logs': 'setup',
+      settings: 'setup'
     },
     laneOverrides: {
       collections: {
@@ -442,7 +567,7 @@ const providerManifestSeeds = [
     docsUrl: 'https://docs.cdp.coinbase.com/commerce/docs',
     supportUrl: 'https://help.coinbase.com/en/commerce',
     environmentSupport: ['sandbox', 'production'],
-    supportedLanes: ['overview', 'receive', 'send', 'confirmations', 'activity', 'security'],
+    supportedLanes: ['overview', 'readiness', 'receive', 'send', 'wallet', 'confirmations', 'activity', 'customers', 'recipients', 'risk', 'security', 'api-logs', 'settings'],
     includeLauncherLanes: false,
     capabilities: ['Receive', 'Hosted charges', 'Confirmations', 'Settlement review', 'Release controls'],
     status: 'live',
@@ -454,11 +579,18 @@ const providerManifestSeeds = [
       webhookActivity: true
     },
     laneSupport: {
+      readiness: 'live',
       receive: 'live',
       send: 'setup',
+      wallet: 'preview',
       confirmations: 'live',
       activity: 'live',
-      security: 'preview'
+      customers: 'preview',
+      recipients: 'setup',
+      risk: 'preview',
+      security: 'preview',
+      'api-logs': 'preview',
+      settings: 'preview'
     },
     laneOverrides: {
       receive: {

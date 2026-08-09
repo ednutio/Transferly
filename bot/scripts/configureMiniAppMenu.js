@@ -13,6 +13,14 @@ if (!token || !miniAppUrl) {
   process.exit(1);
 }
 
+function normalizeMiniAppLaunchUrl(value) {
+  const url = new URL(value);
+  if (url.pathname === '/' && !url.search && !url.hash) {
+    return url.origin;
+  }
+  return url.toString();
+}
+
 function apiRequest(method, payload = null) {
   return new Promise((resolve, reject) => {
     const body = payload ? JSON.stringify(payload) : null;
@@ -47,7 +55,7 @@ function apiRequest(method, payload = null) {
 }
 
 async function main() {
-  const normalizedUrl = new URL(miniAppUrl).toString();
+  const normalizedUrl = normalizeMiniAppLaunchUrl(miniAppUrl);
   await apiRequest('setChatMenuButton', {
     menu_button: {
       type: 'web_app',

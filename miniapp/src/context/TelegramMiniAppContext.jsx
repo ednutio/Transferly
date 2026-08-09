@@ -7,16 +7,15 @@ import {
   configureTelegramMainButton,
   configureTelegramSettingsButton,
   configureVerticalSwipe,
+  exitTelegramFullscreen,
+  getMiniAppViewportState,
   getRawTelegramInitData,
   getTelegramColorScheme,
-  getTelegramPlatform,
   getTelegramSafeArea,
-  getTelegramStartParam,
-  getTelegramUser,
-  getTelegramVersion,
   getTelegramWebApp,
   initializeTelegramMiniApp,
   openTelegramLink,
+  requestTelegramFullscreen,
   shareTelegramUrl,
   showTelegramAlert,
   showTelegramConfirm,
@@ -40,6 +39,20 @@ const DEFAULT_SAFE_AREA = {
   bottom: 0,
   left: 0
 };
+const DEFAULT_VIEWPORT = {
+  mode: 'browser',
+  width: 0,
+  height: 0,
+  stableHeight: 0,
+  orientation: 'portrait',
+  platform: 'unknown',
+  version: '',
+  safeArea: DEFAULT_SAFE_AREA,
+  contentSafeArea: DEFAULT_SAFE_AREA,
+  isExpanded: false,
+  isFullscreen: false,
+  supportsFullscreen: false
+};
 
 function readStoredBoolean(key, fallback) {
   if (typeof window === 'undefined') {
@@ -52,6 +65,43 @@ function readStoredBoolean(key, fallback) {
   }
 
   return stored === 'true';
+}
+
+function readBrowserViewport(previous = {}) {
+  const width = typeof window === 'undefined' ? previous.width || 0 : window.innerWidth;
+  const height = typeof window === 'undefined' ? previous.height || 0 : window.innerHeight;
+
+  return {
+    ...DEFAULT_VIEWPORT,
+    ...previous,
+    mode: 'browser',
+    width,
+    height,
+    stableHeight: height,
+    orientation: width > height ? 'landscape' : 'portrait',
+    safeArea: DEFAULT_SAFE_AREA,
+    contentSafeArea: DEFAULT_SAFE_AREA,
+    isExpanded: false,
+    isFullscreen: false,
+    supportsFullscreen: false
+  };
+}
+
+function readTelegramRuntimeState(previous = {}) {
+  const initialized = initializeTelegramMiniApp();
+  const webApp = initialized.webApp;
+
+  if (webApp) {
+    return {
+      ...initialized,
+      viewport: initialized.viewport || getMiniAppViewportState(webApp, previous.viewport)
+    };
+  }
+
+  return {
+    ...initialized,
+    viewport: initialized.viewport || readBrowserViewport(previous.viewport)
+  };
 }
 
 export function TelegramMiniAppProvider({ children }) {
@@ -68,27 +118,53 @@ export function TelegramMiniAppProvider({ children }) {
     safeArea: DEFAULT_SAFE_AREA,
     contentSafeArea: DEFAULT_SAFE_AREA,
     hapticsEnabled: readStoredBoolean(HAPTICS_STORAGE_KEY, true),
-    viewport: {
-      height: typeof window === 'undefined' ? 0 : window.innerHeight,
-      stableHeight: typeof window === 'undefined' ? 0 : window.innerHeight,
-      isExpanded: false
-    }
+    fullscreenError: '',
+    viewport: readBrowserViewport()
   }));
   const [nativeControls, setNativeControlsState] = useState(DEFAULT_NATIVE_CONTROLS);
 
+  const refresh = useCallback(() => {
+    setState((previous) => ({
+      ...previous,
+      ...readTelegramRuntimeState(previous)
+    }));
+  }, []);
+
   useEffect(() => {
     const initialized = initializeTelegramMiniApp();
-    const webApp = initialized.webApp;
-
     setState((previous) => ({
       ...previous,
       ...initialized,
-      viewport: {
-        height: webApp?.viewportHeight || previous.viewport.height,
-        stableHeight: webApp?.viewportStableHeight || previous.viewport.stableHeight,
-        isExpanded: Boolean(webApp?.isExpanded)
-      }
+      fullscreenError: '',
+      viewport: initialized.viewport || readBrowserViewport(previous.viewport)
     }));
+  }, []);
+
+  useEffect(() => {
+    if (state.webApp || state.initData || typeof window === 'undefined') {
+      return undefined;
+    }
+
+    let attempts = 0;
+    const intervalId = window.setInterval(() => {
+      attempts += 1;
+      const webApp = getTelegramWebApp();
+      const initData = getRawTelegramInitData(webApp);
+
+      if (webApp || initData || attempts >= 24) {
+        refresh();
+      }
+
+      if (webApp || initData || attempts >= 24) {
+        window.clearInterval(intervalId);
+      }
+    }, 250);
+
+    return () => window.clearInterval(intervalId);
+  }, [refresh, state.initData, state.webApp]);
+
+  useEffect(() => {
+    const webApp = state.webApp;
 
     if (!webApp) {
       return undefined;
@@ -103,54 +179,68 @@ export function TelegramMiniAppProvider({ children }) {
       }));
     };
 
-    const handleViewportChanged = () => {
-      const safeArea = applyTelegramViewportVars(webApp);
+    const syncViewport = (fullscreenError = '') => {
+      const viewportState = applyTelegramViewportVars(webApp);
       setState((previous) => ({
         ...previous,
-        safeArea: safeArea.safeArea,
-        contentSafeArea: safeArea.contentSafeArea,
-        viewport: {
-          height: webApp.viewportHeight || previous.viewport.height,
-          stableHeight: webApp.viewportStableHeight || previous.viewport.stableHeight,
-          isExpanded: Boolean(webApp.isExpanded)
-        }
+        safeArea: viewportState.safeArea,
+        contentSafeArea: viewportState.contentSafeArea,
+        fullscreenError,
+        viewport: viewportState.viewport || getMiniAppViewportState(webApp, previous.viewport)
       }));
     };
 
+    const handleViewportChanged = () => syncViewport('');
+    const handleFullscreenChanged = () => syncViewport('');
+    const handleSafeAreaChanged = () => syncViewport('');
+    const handleFullscreenFailed = () => syncViewport('failed');
+
     webApp.onEvent?.('themeChanged', handleThemeChanged);
     webApp.onEvent?.('viewportChanged', handleViewportChanged);
+    webApp.onEvent?.('fullscreenChanged', handleFullscreenChanged);
+    webApp.onEvent?.('fullscreenFailed', handleFullscreenFailed);
+    webApp.onEvent?.('safeAreaChanged', handleSafeAreaChanged);
+    webApp.onEvent?.('contentSafeAreaChanged', handleSafeAreaChanged);
 
     return () => {
       webApp.offEvent?.('themeChanged', handleThemeChanged);
       webApp.offEvent?.('viewportChanged', handleViewportChanged);
+      webApp.offEvent?.('fullscreenChanged', handleFullscreenChanged);
+      webApp.offEvent?.('fullscreenFailed', handleFullscreenFailed);
+      webApp.offEvent?.('safeAreaChanged', handleSafeAreaChanged);
+      webApp.offEvent?.('contentSafeAreaChanged', handleSafeAreaChanged);
     };
-  }, []);
+  }, [state.webApp]);
 
-  const refresh = useCallback(() => {
-    const webApp = getTelegramWebApp();
-    const theme = applyTelegramTheme(webApp?.themeParams);
-    const safeArea = applyTelegramViewportVars(webApp);
+  useEffect(() => {
+    if (state.webApp || typeof window === 'undefined') {
+      return undefined;
+    }
 
-    setState((previous) => ({
-      ...previous,
-      webApp,
-      available: Boolean(webApp),
-      theme,
-      user: getTelegramUser(webApp),
-      startParam: getTelegramStartParam(webApp),
-      initData: getRawTelegramInitData(webApp),
-      platform: getTelegramPlatform(webApp),
-      version: getTelegramVersion(webApp),
-      colorScheme: getTelegramColorScheme(webApp),
-      safeArea: safeArea.safeArea,
-      contentSafeArea: safeArea.contentSafeArea,
-      viewport: {
-        height: webApp?.viewportHeight || previous.viewport.height,
-        stableHeight: webApp?.viewportStableHeight || previous.viewport.stableHeight,
-        isExpanded: Boolean(webApp?.isExpanded)
+    const handleBrowserResize = () => {
+      if (getTelegramWebApp()) {
+        refresh();
+        return;
       }
-    }));
-  }, []);
+
+      const viewportState = applyTelegramViewportVars(null);
+      setState((previous) => ({
+        ...previous,
+        safeArea: viewportState.safeArea,
+        contentSafeArea: viewportState.contentSafeArea,
+        viewport: viewportState.viewport || readBrowserViewport(previous.viewport)
+      }));
+    };
+
+    window.addEventListener('resize', handleBrowserResize);
+    window.addEventListener('orientationchange', handleBrowserResize);
+    handleBrowserResize();
+
+    return () => {
+      window.removeEventListener('resize', handleBrowserResize);
+      window.removeEventListener('orientationchange', handleBrowserResize);
+    };
+  }, [state.webApp]);
 
   const setHapticsEnabled = useCallback((enabled) => {
     const nextValue = Boolean(enabled);
@@ -243,8 +333,29 @@ export function TelegramMiniAppProvider({ children }) {
   const openLink = useCallback((url, options) => openTelegramLink(url, options), []);
   const shareUrl = useCallback((url, text) => shareTelegramUrl(url, text), []);
 
+  const requestFullscreen = useCallback(() => {
+    const result = requestTelegramFullscreen(state.webApp);
+    setState((previous) => ({
+      ...previous,
+      fullscreenError: result.ok ? '' : result.reason,
+      viewport: getMiniAppViewportState(state.webApp, previous.viewport)
+    }));
+    return result;
+  }, [state.webApp]);
+
+  const exitFullscreen = useCallback(() => {
+    const result = exitTelegramFullscreen(state.webApp);
+    setState((previous) => ({
+      ...previous,
+      fullscreenError: result.ok ? '' : result.reason,
+      viewport: getMiniAppViewportState(state.webApp, previous.viewport)
+    }));
+    return result;
+  }, [state.webApp]);
+
   const value = useMemo(() => ({
     ...state,
+    displayMode: state.viewport?.mode || 'browser',
     nativeControls,
     refresh,
     setHapticsEnabled,
@@ -262,6 +373,8 @@ export function TelegramMiniAppProvider({ children }) {
     showConfirm,
     openLink,
     shareUrl,
+    requestFullscreen,
+    exitFullscreen,
     getSafeArea: () => getTelegramSafeArea(state.webApp)
   }), [
     configureBackButton,
@@ -269,10 +382,12 @@ export function TelegramMiniAppProvider({ children }) {
     configureMainButton,
     configureSettingsButton,
     configureSwipe,
+    exitFullscreen,
     impact,
     nativeControls,
     notify,
     openLink,
+    requestFullscreen,
     refresh,
     resetNativeControls,
     setHapticsEnabled,
@@ -298,4 +413,8 @@ export function useTelegramMiniApp() {
   }
 
   return context;
+}
+
+export function useMiniAppViewport() {
+  return useTelegramMiniApp().viewport;
 }

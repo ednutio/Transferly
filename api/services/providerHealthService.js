@@ -110,9 +110,26 @@ async function getProviderHealthReport() {
   };
 }
 
+async function getProviderHealth(providerKey) {
+  const normalized = String(providerKey || '').trim().toLowerCase();
+  const provider = paymentProviderRegistry.listProviders().find((entry) => entry.key === normalized);
+  if (!provider) {
+    const registryStatus = paymentProviderRegistry.getProviderStatus(normalized);
+    return buildProviderHealth({
+      key: registryStatus.key || normalized,
+      display_name: registryStatus.display_name || registryStatus.name || normalized,
+      status: registryStatus.status || 'unknown',
+      next_actions: registryStatus.next_actions || []
+    });
+  }
+  return buildProviderHealth(provider);
+}
+
 module.exports = {
   providerHealthService: {
+    getProviderHealth,
     getProviderHealthReport
   },
+  getProviderHealth,
   getProviderHealthReport
 };

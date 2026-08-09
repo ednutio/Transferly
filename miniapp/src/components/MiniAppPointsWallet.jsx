@@ -18,6 +18,7 @@ import toast from 'react-hot-toast';
 import { useAppContext } from '../context/AppContext';
 import { useTelegramMiniApp } from '../context/TelegramMiniAppContext';
 import { serviceCatalog } from '../lib/servicesCatalog';
+import { isServiceAvailable } from '../lib/serviceCatalogueContract';
 import MiniAppOperationStatus from './MiniAppOperationStatus';
 
 const fundingMethods = [
@@ -108,7 +109,7 @@ function serviceOptions() {
   return [
     { slug: '', title: 'General balance', description: 'Flexible points for any receipt or support workflow.' },
     ...serviceCatalog
-      .filter((service) => service.status === 'available')
+      .filter(isServiceAvailable)
       .slice(0, 8)
       .map((service) => ({
         slug: service.slug,

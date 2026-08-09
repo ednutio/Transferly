@@ -695,12 +695,13 @@ function getBotAnalyticsStats(cb = () => {}) {
                                                  COALESCE(category, 'uncategorized') AS category,
                                                  ROUND(AVG(duration_ms)) AS avg_duration_ms,
                                                  MAX(duration_ms) AS max_duration_ms,
-                                                 COUNT(*) AS count
+                                                 COUNT(*) AS count,
+                                                 MAX(created_at) AS last_seen_at
                                                FROM bot_analytics_events
                                                WHERE created_at >= datetime('now', '-24 hours')
                                                  AND duration_ms IS NOT NULL
                                                GROUP BY action, COALESCE(category, 'uncategorized')
-                                               ORDER BY avg_duration_ms DESC
+                                               ORDER BY avg_duration_ms DESC, max_duration_ms DESC, last_seen_at DESC
                                                LIMIT 5`,
                                               [],
                                               (slowActionError, slowActionRows = []) => {

@@ -1,6 +1,28 @@
 const { randomUUID } = require('node:crypto');
 
 const { db } = require('../db');
+const { AppError } = require('../utils/errors');
+
+const BALANCE_FIELDS = Object.freeze({
+  pendingBalanceCents: 'pending_balance_cents',
+  availableBalanceCents: 'available_balance_cents',
+  frozenBalanceCents: 'frozen_balance_cents',
+  paidOutBalanceCents: 'paid_out_balance_cents'
+});
+
+function normalizeBalanceCents(fieldName, value) {
+  const amount = Number(value);
+  if (!Number.isSafeInteger(amount) || amount < 0) {
+    throw new AppError(
+      400,
+      'INVALID_WALLET_BALANCE',
+      'Wallet balance buckets must be non-negative integer cents.',
+      { field: fieldName }
+    );
+  }
+
+  return amount;
+}
 
 function mapWallet(row) {
   if (!row) {
@@ -49,21 +71,11 @@ async function updateBalances(client, walletId, balances) {
   const fields = [];
   const params = [];
 
-  if (Object.prototype.hasOwnProperty.call(balances, 'pendingBalanceCents')) {
-    fields.push('pending_balance_cents = ?');
-    params.push(balances.pendingBalanceCents);
-  }
-  if (Object.prototype.hasOwnProperty.call(balances, 'availableBalanceCents')) {
-    fields.push('available_balance_cents = ?');
-    params.push(balances.availableBalanceCents);
-  }
-  if (Object.prototype.hasOwnProperty.call(balances, 'frozenBalanceCents')) {
-    fields.push('frozen_balance_cents = ?');
-    params.push(balances.frozenBalanceCents);
-  }
-  if (Object.prototype.hasOwnProperty.call(balances, 'paidOutBalanceCents')) {
-    fields.push('paid_out_balance_cents = ?');
-    params.push(balances.paidOutBalanceCents);
+  for (const [fieldName, columnName] of Object.entries(BALANCE_FIELDS)) {
+    if (Object.prototype.hasOwnProperty.call(balances, fieldName)) {
+      fields.push(`${columnName} = ?`);
+      params.push(normalizeBalanceCents(fieldName, balances[fieldName]));
+    }
   }
 
   fields.push('updated_at = ?');
@@ -85,6 +97,8 @@ async function seedBalances(client, userId, currencyCode, balances) {
 }
 
 module.exports = {
+  BALANCE_FIELDS,
+  normalizeBalanceCents,
   walletRepository: {
     findByUserId,
     getOrCreate,

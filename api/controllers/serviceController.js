@@ -1,9 +1,25 @@
 const { serviceCommandCenterService } = require('../services/serviceCommandCenterService');
+const { catalogueService } = require('../services/catalogueService');
 const { serviceLaneActionIntentSchema } = require('../schemas/serviceSchemas');
+
+async function listServicesController(request, response) {
+  const result = await catalogueService.listServices({ auth: request.auth });
+  response.json(result);
+}
+
+async function getServiceController(request, response) {
+  const result = await catalogueService.getServiceBySlug(request.params.slug, { auth: request.auth });
+  response.json(result);
+}
+
+async function getServiceTemplatesController(request, response) {
+  const result = await catalogueService.getServiceTemplates(request.params.slug, { auth: request.auth });
+  response.json(result);
+}
 
 async function getServiceCommandCenterSummaryController(request, response) {
   const result = await serviceCommandCenterService.getServiceCommandCenterSummary({
-    userId: request.auth.userId,
+    auth: request.auth,
     slug: request.params.slug
   });
 
@@ -12,7 +28,7 @@ async function getServiceCommandCenterSummaryController(request, response) {
 
 async function getServiceLaneDetailController(request, response) {
   const result = await serviceCommandCenterService.getServiceLaneDetail({
-    userId: request.auth.userId,
+    auth: request.auth,
     slug: request.params.slug,
     laneId: request.params.laneId
   });
@@ -23,7 +39,7 @@ async function getServiceLaneDetailController(request, response) {
 async function createServiceLaneActionIntentController(request, response) {
   const payload = serviceLaneActionIntentSchema.parse(request.body || {});
   const result = await serviceCommandCenterService.createServiceLaneActionIntent({
-    userId: request.auth.userId,
+    auth: request.auth,
     slug: request.params.slug,
     laneId: request.params.laneId,
     intent: payload.intent,
@@ -35,6 +51,9 @@ async function createServiceLaneActionIntentController(request, response) {
 }
 
 module.exports = {
+  listServicesController,
+  getServiceController,
+  getServiceTemplatesController,
   getServiceCommandCenterSummaryController,
   getServiceLaneDetailController,
   createServiceLaneActionIntentController

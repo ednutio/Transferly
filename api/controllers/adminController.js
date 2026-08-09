@@ -1,6 +1,7 @@
 const { dispatchPaymentReconciliation, dispatchPayoutProcessing } = require('../jobs/dispatchers');
 const {
   adminAdjustUserPointsSchema,
+  adminReconcileUserPointsSchema,
   adminConfigUpdateSchema,
   adminFaqCreateSchema,
   adminFaqParamsSchema,
@@ -37,7 +38,13 @@ const {
   topUpOrderAdminActionSchema,
   topUpOrderParamsSchema,
   webhookEventActionSchema,
-  webhookEventParamsSchema
+  webhookEventParamsSchema,
+  payoutHoldSchema,
+  reconciliationTimelineQuerySchema,
+  reconciliationMismatchQuerySchema,
+  riskFlagAssignSchema,
+  riskFlagEscalateSchema,
+  riskFlagNoteSchema
 } = require('../schemas/adminSchemas');
 const {
   presentAdminPayout,
@@ -70,11 +77,13 @@ const { providerInvoiceService } = require('../services/providerInvoiceService')
 const { invoiceTemplateService } = require('../services/invoiceTemplateService');
 const { paymentOpsIssueService } = require('../services/paymentOpsIssueService');
 const { providerHealthService } = require('../services/providerHealthService');
+const { providerReadinessReportService } = require('../services/providerReadinessReportService');
 const { paypalPayoutService } = require('../services/paypalPayoutService');
 const { providerPayoutService } = require('../services/providerPayoutService');
 const { slipcraftUserService } = require('../services/slipcraftUserService');
 const { stripeConnectedAccountService } = require('../services/stripeConnectedAccountService');
 const { topUpOrderService } = require('../services/topUpOrderService');
+const { reconciliationTimelineService } = require('../services/reconciliationTimelineService');
 const { AUDIT_ACTOR_TYPE } = require('../utils/constants');
 
 async function approvePayoutController(request, response) {
@@ -85,8 +94,7 @@ async function approvePayoutController(request, response) {
       : await paypalPayoutService.approvePayout(request.params.id, request.adminActorId);
   const result = await dispatchPayoutProcessing(
     approval.payout_id,
-    'process-approved-payout',
-    `process-approved-payout:${approval.payout_id}`
+    'process-approved-payout'
   );
   response.json(result);
 }
@@ -213,6 +221,12 @@ async function listPaymentProvidersController(_request, response) {
 async function listPaymentProviderHealthController(_request, response) {
   const report = await providerHealthService.getProviderHealthReport();
   response.json(presentProviderHealthReport(report));
+}
+
+async function listPaymentProviderReadinessController(_request, response) {
+  response.json({
+    data: await providerReadinessReportService.listProviderReadinessReport()
+  });
 }
 
 async function getPaymentProviderController(request, response) {
@@ -426,6 +440,14 @@ async function getQueueOverviewController(_request, response) {
   response.json(presentQueueOverview(overview));
 }
 
+async function getOperationalDiagnosticsController(request, response) {
+  const diagnostics = await opsService.getOperationalDiagnostics({
+    requestId: request.id,
+    correlationId: request.correlationId
+  });
+  response.json(diagnostics);
+}
+
 async function listDeadLetterJobsController(request, response) {
   const query = listDeadLetterJobsQuerySchema.parse(request.query || {});
   const jobs = await opsService.listDeadLetterJobs(query.limit);
@@ -495,10 +517,29 @@ async function adjustAdminUserPointsController(request, response) {
     targetUserId: params.id,
     delta: body.delta,
     reason: body.reason,
-    adminActorId: request.adminActorId
+    adminActorId: request.adminActorId,
+    idempotencyKey: request.idempotencyKey
   });
 
   response.json({ user: presentAdminUser(user) });
+}
+
+async function getAdminUserPointReconciliationController(request, response) {
+  const params = adminUserIdParamsSchema.parse(request.params || {});
+  const reconciliation = await slipcraftUserService.getPointReconciliation(params.id);
+  response.json({ reconciliation });
+}
+
+async function reconcileAdminUserPointsController(request, response) {
+  const params = adminUserIdParamsSchema.parse(request.params || {});
+  const body = adminReconcileUserPointsSchema.parse(request.body || {});
+  const reconciliation = await slipcraftUserService.reconcilePointProjection({
+    targetUserId: params.id,
+    reason: body.reason,
+    adminActorId: request.adminActorId,
+    idempotencyKey: request.idempotencyKey
+  });
+  response.json({ reconciliation });
 }
 
 async function updateAdminConfigController(request, response) {
@@ -655,6 +696,129 @@ async function deleteAdminInvoiceTemplateController(request, response) {
   response.json(result);
 }
 
+async function getReconciliationTimelineController(request, response) {
+  const query = reconciliationTimelineQuerySchema.parse(request.query || {});
+  const timeline = await reconciliationTimelineService.getEntityTimeline(query);
+  response.json(timeline);
+}
+
+async function getReconciliationMismatchesController(request, response) {
+  const query = reconciliationMismatchQuerySchema.parse(request.query || {});
+  const result = await reconciliationTimelineService.detectMismatches(query);
+  response.json(result);
+}
+
+async function holdPayoutController(request, response) {
+  const payout = await payoutRepository.findByIdentifier(request.params.id);
+  if (!payout) {
+    response.status(404).json({ code: 'PAYOUT_NOT_FOUND', message: 'Payout not found.' });
+    return;
+  }
+  const { reason } = payoutHoldSchema.parse(request.body || {});
+  const now = new Date().toISOString();
+  const updated = await payoutRepository.update(payout.id, {
+    onHold: true,
+    heldByActorId: request.adminActorId,
+    heldAt: now,
+    holdReason: reason
+  });
+  await auditLogService.log({
+    actorType: AUDIT_ACTOR_TYPE.ADMIN,
+    actorId: request.adminActorId,
+    action: 'payout.held',
+    entityType: 'payout',
+    entityId: payout.id,
+    metadata: { reason }
+  });
+  response.json({ payout: updated });
+}
+
+async function unholdPayoutController(request, response) {
+  const payout = await payoutRepository.findByIdentifier(request.params.id);
+  if (!payout) {
+    response.status(404).json({ code: 'PAYOUT_NOT_FOUND', message: 'Payout not found.' });
+    return;
+  }
+  const updated = await payoutRepository.update(payout.id, {
+    onHold: false,
+    heldByActorId: null,
+    heldAt: null,
+    holdReason: null
+  });
+  await auditLogService.log({
+    actorType: AUDIT_ACTOR_TYPE.ADMIN,
+    actorId: request.adminActorId,
+    action: 'payout.hold_released',
+    entityType: 'payout',
+    entityId: payout.id,
+    metadata: {}
+  });
+  response.json({ payout: updated });
+}
+
+async function assignRiskFlagController(request, response) {
+  const flag = await riskFlagRepository.findById(request.params.id);
+  if (!flag) {
+    response.status(404).json({ code: 'RISK_FLAG_NOT_FOUND', message: 'Risk flag not found.' });
+    return;
+  }
+  const { operatorId } = riskFlagAssignSchema.parse(request.body || {});
+  const updated = await riskFlagRepository.update(flag.id, {
+    operatorId,
+    assignedAt: new Date().toISOString()
+  });
+  await auditLogService.log({
+    actorType: AUDIT_ACTOR_TYPE.ADMIN,
+    actorId: request.adminActorId,
+    action: 'risk_flag.assigned',
+    entityType: 'risk_flag',
+    entityId: flag.id,
+    metadata: { operatorId }
+  });
+  response.json({ flag: updated });
+}
+
+async function escalateRiskFlagController(request, response) {
+  const flag = await riskFlagRepository.findById(request.params.id);
+  if (!flag) {
+    response.status(404).json({ code: 'RISK_FLAG_NOT_FOUND', message: 'Risk flag not found.' });
+    return;
+  }
+  const { note } = riskFlagEscalateSchema.parse(request.body || {});
+  const updated = await riskFlagRepository.update(flag.id, {
+    status: 'ESCALATED',
+    escalatedAt: new Date().toISOString(),
+    escalationNote: note
+  });
+  await auditLogService.log({
+    actorType: AUDIT_ACTOR_TYPE.ADMIN,
+    actorId: request.adminActorId,
+    action: 'risk_flag.escalated',
+    entityType: 'risk_flag',
+    entityId: flag.id,
+    metadata: { note }
+  });
+  response.json({ flag: updated });
+}
+
+async function addRiskFlagNoteController(request, response) {
+  const flag = await riskFlagRepository.findById(request.params.id);
+  if (!flag) {
+    response.status(404).json({ code: 'RISK_FLAG_NOT_FOUND', message: 'Risk flag not found.' });
+    return;
+  }
+  const { note } = riskFlagNoteSchema.parse(request.body || {});
+  await auditLogService.log({
+    actorType: AUDIT_ACTOR_TYPE.ADMIN,
+    actorId: request.adminActorId,
+    action: 'risk_flag.note_added',
+    entityType: 'risk_flag',
+    entityId: flag.id,
+    metadata: { note }
+  });
+  response.status(201).json({ note });
+}
+
 module.exports = {
   acknowledgePaymentOpsIssueController,
   adjustAdminUserPointsController,
@@ -692,12 +856,16 @@ module.exports = {
   reopenPaymentOpsIssueController,
   resolvePaymentOpsIssueController,
   getQueueOverviewController,
+  getOperationalDiagnosticsController,
   listPaymentProviderHealthController,
+  listPaymentProviderReadinessController,
   getPaymentProviderInvoiceFeaturesController,
   getPaymentProviderBalanceController,
   getPaymentProviderController,
+  getAdminUserPointReconciliationController,
   listDeadLetterJobsController,
   recoverDeadLetterJobController,
+  reconcileAdminUserPointsController,
   listPaymentProviderInvoiceFeaturesController,
   listPaymentProvidersController,
   listStripeConnectedAccountsController,
@@ -709,5 +877,12 @@ module.exports = {
   updateAdminFaqController,
   updateAdminInvoiceTemplateController,
   updateAdminTestimonialController,
-  voidAdminInvoiceController
+  voidAdminInvoiceController,
+  getReconciliationTimelineController,
+  getReconciliationMismatchesController,
+  holdPayoutController,
+  unholdPayoutController,
+  assignRiskFlagController,
+  escalateRiskFlagController,
+  addRiskFlagNoteController
 };

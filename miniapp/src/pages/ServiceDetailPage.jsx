@@ -32,6 +32,7 @@ import {
   getServicePreview,
   getRecommendedPointPacks
 } from '../lib/servicesCatalog';
+import { getServiceStatusLabel, isServiceAvailable } from '../lib/serviceCatalogueContract';
 import {
   getPaymentProviderLauncher,
   normalizePaymentProviderView
@@ -1372,7 +1373,8 @@ export default function ServiceDetailPage() {
     return <Navigate to="/services" replace />;
   }
 
-  const isLive = service.status === 'available';
+  const isLive = isServiceAvailable(service);
+  const statusLabel = getServiceStatusLabel(service);
   const estimatedCost = getServiceEstimatedCost(service, config);
   const relatedServices = getRelatedServices(service.slug, 3);
   const preview = getServicePreview(service);
@@ -2205,7 +2207,7 @@ export default function ServiceDetailPage() {
               </div>
               <div className="rounded-[24px] border border-white/8 bg-white/6 p-4">
                 <p className="text-[11px] font-black uppercase tracking-[0.16em] text-white/45">Service status</p>
-                <p className="mt-3 text-lg font-black tracking-[-0.03em] text-white">{isLive ? 'Available now' : 'Coming soon'}</p>
+                <p className="mt-3 text-lg font-black tracking-[-0.03em] text-white">{statusLabel}</p>
               </div>
               <div className="rounded-[24px] border border-white/8 bg-white/6 p-4">
                 <p className="text-[11px] font-black uppercase tracking-[0.16em] text-white/45">Badge</p>
@@ -2247,7 +2249,7 @@ export default function ServiceDetailPage() {
                     <Clock3 size={14} />
                     Status
                   </div>
-                  <p className="mt-2 text-lg font-black text-slate-950">{isLive ? 'Ready to launch' : 'Awaiting release'}</p>
+                  <p className="mt-2 text-lg font-black text-slate-950">{statusLabel}</p>
                 </div>
               </div>
             </div>
@@ -2281,12 +2283,12 @@ export default function ServiceDetailPage() {
             <div className="rounded-[30px] border border-[#e9e0d2] bg-white p-6 shadow-[0_16px_40px_rgba(15,23,42,0.05)] md:p-7">
               <p className="text-[11px] font-black uppercase tracking-[0.18em] text-slate-400">Launch</p>
               <h2 className="mt-3 text-2xl font-black tracking-[-0.04em] text-slate-950">
-                {isLive ? 'Open this service now.' : 'This service is not active yet.'}
+                {isLive ? 'Open this service now.' : `${statusLabel} service`}
               </h2>
               <p className="mt-3 text-sm leading-7 text-slate-600">
                 {isLive
                   ? 'Use the dedicated launch button below to continue into the matching Transferly tool flow.'
-                  : 'The live capture marks this service as upcoming. Keep the dedicated service page in place so the catalog structure stays intact.'}
+                  : 'This catalogue entry cannot be launched in its current status.'}
               </p>
 
               {estimatedCost !== null ? (
@@ -2335,7 +2337,7 @@ export default function ServiceDetailPage() {
                   disabled
                   className="mt-6 inline-flex w-full cursor-not-allowed items-center justify-center rounded-full bg-slate-300 px-5 py-3.5 text-sm font-black text-white"
                 >
-                  {service.launchLabel}
+                  {statusLabel}
                 </button>
               )}
             </div>
