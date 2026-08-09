@@ -3,7 +3,7 @@ const { mkdirSync } = require('node:fs');
 const dotenv = require('dotenv');
 const { z } = require('zod');
 
-const { deriveEnvironmentConfig } = require('./core/config/environment');
+const { deriveEnvironmentConfig, validateProductionConfig } = require('./core/config/environment');
 
 dotenv.config();
 
@@ -76,6 +76,34 @@ const envSchema = z.object({
   POINT_RESERVATION_TTL_MS: z.coerce.number().int().min(60000).max(2592000000).default(86400000),
   POINT_RESERVATION_EXPIRY_INTERVAL_MS: z.coerce.number().int().min(60000).max(86400000).default(300000),
   POINT_RESERVATION_EXPIRY_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(100),
+  POINTS_TO_NAIRA_RATE: z.coerce.number().int().positive().default(1),
+  DEFAULT_SERVICE_POINT_CHARGE: z.coerce.number().int().positive().default(250),
+  POINTS_FUNDING_DESTINATION_ACTIVE: z.coerce.boolean().default(true),
+  POINTS_FUNDING_BANK_PROVIDER: z.string().default('Configured Bank'),
+  POINTS_FUNDING_ACCOUNT_NAME: z.string().default('TRANSFERLY CONFIG REQUIRED'),
+  POINTS_FUNDING_ACCOUNT_NUMBER: z.string().default('0000000000'),
+  POINTS_FUNDING_PAYMENT_NOTE: z.string().default('Include your Transferly payment reference in the bank transfer narration.'),
+  POINTS_FUNDING_INSTRUCTIONS: z.string().default('Transfer exactly the amount shown. 1 Transferly Point equals ₦1.'),
+  PAYMENT_VERIFICATION_ENABLED: z.coerce.boolean().default(false),
+  PAYMENT_AUTO_APPROVAL_ENABLED: z.coerce.boolean().default(false),
+  PAYMENT_AUTO_APPROVAL_MAX_AMOUNT_MINOR: z.coerce.number().int().min(0).default(0),
+  PAYMENT_WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
+  RISK_ENGINE_ENABLED: z.coerce.boolean().default(true),
+  RISK_REVIEW_ENABLED: z.coerce.boolean().default(true),
+  AUTO_RESTRICTION_ENABLED: z.coerce.boolean().default(false),
+  HIGH_RISK_AUTO_REVIEW_ENABLED: z.coerce.boolean().default(true),
+  MAX_FUNDING_ATTEMPTS_PER_HOUR: z.coerce.number().int().positive().default(5),
+  MAX_DAILY_FUNDING_AMOUNT: z.coerce.number().int().positive().default(25000000),
+  LARGE_FUNDING_THRESHOLD: z.coerce.number().int().positive().default(10000000),
+  MAX_SERVICE_ACTIONS_PER_MINUTE: z.coerce.number().int().positive().default(20),
+  MAX_SERVICE_ACTIONS_PER_HOUR: z.coerce.number().int().positive().default(200),
+  MAX_REFUND_REQUESTS_PER_DAY: z.coerce.number().int().positive().default(5),
+  MAX_FAILED_PAYMENT_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  RAPID_POINT_CONSUMPTION_THRESHOLD: z.coerce.number().int().positive().default(25000),
+  LARGE_ADMIN_ADJUSTMENT_THRESHOLD: z.coerce.number().int().positive().default(10000),
+  RISK_SIGNAL_RETENTION_DAYS: z.coerce.number().int().positive().default(365),
+  RISK_CASE_RETENTION_DAYS: z.coerce.number().int().positive().default(1095),
+  OPAY_WEBHOOK_SECRET: z.string().default(''),
   ADMIN_API_TOKEN: z.string().default(''),
   BOT_API_HMAC_SECRET: z.string().default(''),
   API_HMAC_SECRET: z.string().default(''),
@@ -104,6 +132,7 @@ const envSchema = z.object({
 
 const parsed = envSchema.parse(process.env);
 const derived = deriveEnvironmentConfig(parsed);
+validateProductionConfig(parsed, derived);
 const sqliteDatabasePath = derived.SQLITE_DATABASE_PATH;
 mkdirSync(path.dirname(sqliteDatabasePath), { recursive: true });
 

@@ -104,6 +104,19 @@ function normalizeCryptoChargeStatus(status) {
   }
 }
 
+function preserveTerminalInvoiceStatus(currentStatus, nextStatus) {
+  if (currentStatus === INVOICE_STATUS.PAID && nextStatus !== INVOICE_STATUS.REFUNDED) {
+    return INVOICE_STATUS.PAID;
+  }
+  if (currentStatus === INVOICE_STATUS.REFUNDED) {
+    return INVOICE_STATUS.REFUNDED;
+  }
+  if (currentStatus === INVOICE_STATUS.CANCELLED && ![INVOICE_STATUS.PAID, INVOICE_STATUS.REFUNDED].includes(nextStatus)) {
+    return INVOICE_STATUS.CANCELLED;
+  }
+  return nextStatus;
+}
+
 function getStripePaidAt(remoteInvoice, fallback) {
   if (remoteInvoice?.status_transitions?.paid_at) {
     return new Date(remoteInvoice.status_transitions.paid_at * 1000).toISOString();
@@ -393,7 +406,7 @@ function getCryptoChargeSettlementKey(invoice) {
 
 async function syncStripeInvoice(invoice, remoteInvoice, options = {}) {
   const now = new Date().toISOString();
-  const nextStatus = normalizeStripeInvoiceStatus(remoteInvoice.status);
+  const nextStatus = preserveTerminalInvoiceStatus(invoice.status, normalizeStripeInvoiceStatus(remoteInvoice.status));
   const syncedInvoice = await invoiceRepository.update(invoice.id, {
     status: nextStatus,
     invoiceUrl: remoteInvoice.hosted_invoice_url || invoice.invoiceUrl,
@@ -426,7 +439,7 @@ async function syncStripeInvoice(invoice, remoteInvoice, options = {}) {
 async function syncCryptoCharge(invoice, charge, options = {}) {
   const now = new Date().toISOString();
   const providerStatus = getLatestCryptoStatus(charge);
-  const nextStatus = normalizeCryptoChargeStatus(providerStatus);
+  const nextStatus = preserveTerminalInvoiceStatus(invoice.status, normalizeCryptoChargeStatus(providerStatus));
   const syncedInvoice = await invoiceRepository.update(invoice.id, {
     status: nextStatus,
     invoiceUrl: charge.hosted_url || invoice.invoiceUrl,

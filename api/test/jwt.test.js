@@ -40,7 +40,10 @@ describe('JWT session tokens', () => {
 
   test('rejects tampered signatures with timing-safe comparison', () => {
     const token = signJwt({ sub: 'user-1' }, signingKey, 300);
-    const tampered = `${token.slice(0, -1)}0`;
+    const parts = token.split('.');
+    const signature = parts[2];
+    const tamperedSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+    const tampered = `${parts[0]}.${parts[1]}.${tamperedSignature}`;
 
     assertJwtError(() => verifyJwt(tampered, signingKey), 'INVALID_TOKEN');
   });

@@ -65,6 +65,12 @@ function assertPayPalSignatureHeaders(headers = {}) {
   }
 }
 
+function assertProductionWebhookSecret(provider, configured) {
+  if (config.NODE_ENV === 'production' && !String(configured || '').trim()) {
+    throw new AppError(500, 'WEBHOOK_SECRET_NOT_CONFIGURED', `${provider} webhook secret is required in production.`);
+  }
+}
+
 async function ingestPayPalEvent(headers, event) {
   const eventId = String(event.id || '');
   if (!eventId) {
@@ -194,6 +200,7 @@ async function ingestVerifiedProviderEvent(input) {
 }
 
 async function ingestStripeEvent(headers, event, rawBody) {
+  assertProductionWebhookSecret('Stripe', config.STRIPE_WEBHOOK_SECRET);
   verifyStripeSignature(rawBody, headers.signature, config.STRIPE_WEBHOOK_SECRET);
 
   return ingestVerifiedProviderEvent({
@@ -210,6 +217,7 @@ async function ingestStripeEvent(headers, event, rawBody) {
 }
 
 async function ingestCryptoEvent(headers, event, rawBody, requestHeaders = {}) {
+  assertProductionWebhookSecret('Crypto Commerce', config.CRYPTO_COMMERCE_WEBHOOK_SECRET);
   verifyCoinbaseWebhookSignature(
     rawBody,
     headers.signature,
@@ -232,7 +240,8 @@ async function ingestCryptoEvent(headers, event, rawBody, requestHeaders = {}) {
 }
 
 async function ingestPaystackEvent(headers, event, rawBody) {
-  const secret = config.PAYSTACK_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY || '';
+  const secret = config.PAYSTACK_WEBHOOK_SECRET || config.PAYSTACK_SECRET_KEY || process.env.PAYSTACK_SECRET_KEY || '';
+  assertProductionWebhookSecret('Paystack', secret);
   verifyPaystackSignature(rawBody, headers.signature, secret);
 
   return ingestVerifiedProviderEvent({
@@ -248,6 +257,7 @@ async function ingestPaystackEvent(headers, event, rawBody) {
 
 async function ingestFlutterwaveEvent(headers, event) {
   const secret = config.FLUTTERWAVE_WEBHOOK_SECRET || process.env.FLUTTERWAVE_WEBHOOK_SECRET || '';
+  assertProductionWebhookSecret('Flutterwave', secret);
   verifyFlutterwaveSignature(headers.verifHash, secret);
 
   return ingestVerifiedProviderEvent({
@@ -263,6 +273,7 @@ async function ingestFlutterwaveEvent(headers, event) {
 
 async function ingestWiseEvent(headers, event, rawBody) {
   const publicKey = config.WISE_WEBHOOK_PUBLIC_KEY || process.env.WISE_WEBHOOK_PUBLIC_KEY || '';
+  assertProductionWebhookSecret('Wise', publicKey);
   if (publicKey) {
     verifyWiseSignature(rawBody, headers.signature, publicKey);
   }
@@ -291,6 +302,13 @@ async function processWebhookEvent(webhookEventId) {
   const webhookEvent = await webhookEventRepository.findById(webhookEventId);
   if (!webhookEvent) {
     throw new AppError(404, 'WEBHOOK_EVENT_NOT_FOUND', 'Webhook event not found.');
+  }
+
+  if ([WEBHOOK_PROCESSING_STATUS.PROCESSED, WEBHOOK_PROCESSING_STATUS.IGNORED].includes(webhookEvent.status)) {
+    return {
+      status: webhookEvent.status,
+      skipped: true
+    };
   }
 
   const nextAttempt = webhookEvent.processingAttempts + 1;

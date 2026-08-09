@@ -72,12 +72,14 @@ The ledger remains the source of truth for balances. PayPal changes external sta
 
 Copy `api/.env.example` to `api/.env` and provide real credentials. Most operational knobs already have safe development defaults in `api/config.js`, so the example file only lists the values you usually need during setup.
 
-Required variables:
+Required variables for local setup:
 
 - `REDIS_URL`
 - `PAYPAL_CLIENT_ID`
 - `PAYPAL_CLIENT_SECRET`
 - `PAYPAL_WEBHOOK_ID`
+
+Production startup performs strict fail-fast validation. When `NODE_ENV=production`, do not use development/example values: set strong random values for `JWT_SECRET`, `ADMIN_API_TOKEN`, `BOT_API_HMAC_SECRET`, and `TELEGRAM_WEBHOOK_SECRET`; set `BOT_API_HMAC_REQUIRED=true`, `BOT_API_HMAC_REPLAY_STORE=redis`, `INLINE_QUEUE_MODE=false`, and `PAYPAL_ENVIRONMENT=production`; configure PayPal credentials plus webhook ID. Enabled provider integrations must also have their API credentials and webhook verification secrets configured.
 
 Common deployment variables:
 
@@ -92,6 +94,18 @@ Common deployment variables:
 - `TELEGRAM_BOT_TOKEN`
 - `TELEGRAM_WEBHOOK_SECRET`
 - `TELEGRAM_MINI_APP_URL`
+- `POINTS_FUNDING_BANK_PROVIDER`
+- `POINTS_FUNDING_ACCOUNT_NAME`
+- `POINTS_FUNDING_ACCOUNT_NUMBER`
+- `POINTS_FUNDING_PAYMENT_NOTE`
+- `POINTS_FUNDING_DESTINATION_ACTIVE=true`
+- `POINTS_TO_NAIRA_RATE=1`
+- `DEFAULT_SERVICE_POINT_CHARGE=250`
+- `PAYMENT_VERIFICATION_ENABLED=false` until a provider webhook/API is safely configured
+- `OPAY_WEBHOOK_SECRET` when Opay-style webhook verification is enabled
+
+Points funding uses backend-configured manual bank-transfer destinations. Do not hard-code payment account details in the Mini App. The points economy is fixed at `1 Transferly Point = ₦1`, and ordinary service actions default to `250 points` unless the service has an explicit configured override. The `POINTS_FUNDING_*` variables seed the default NGN payment destination; production startup fails if the bank/provider/account details are missing, inactive, or left as placeholders.
+Automatic payment verification is fail-safe: if `PAYMENT_VERIFICATION_ENABLED=false` or webhook secrets are not configured, provider payment events cannot auto-credit points and must go through manual review.
 
 Optional controls:
 
@@ -186,6 +200,7 @@ User and admin auth are environment-driven so the API can stay simple in local d
 - `USER_API_TOKENS` accepts comma-separated `userId:token` pairs.
 - `ADMIN_API_TOKEN` enables bearer auth for `/api/admin/*`.
 - `ADMIN_API_ACTOR_ID` sets the default admin actor recorded in audit logs.
+- The admin token is intentionally not accepted as a user-scoped token, even if accidentally duplicated in `USER_API_TOKENS`.
 
 Example:
 

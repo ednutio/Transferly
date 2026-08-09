@@ -58,7 +58,12 @@ const allowedTestLiterals = [
   'sk_test_paystack_transferly',
   'paystack-webhook-secret-transferly',
   'flw-webhook-secret-transferly',
-  'wise-api-token-transferly'
+  'wise-api-token-transferly',
+  'default-pricing-secret',
+  'payment-matching-secret',
+  'opay_webhook_secret_for_tests_123456',
+  'points-funding-secret',
+  'points-reconciliation-secret'
 ];
 
 const patterns = [

@@ -149,6 +149,11 @@ async function getPublicBootstrap() {
 
   return {
     platform,
+    economy: {
+      points_to_naira_rate: config.POINTS_TO_NAIRA_RATE,
+      default_service_point_charge: config.DEFAULT_SERVICE_POINT_CHARGE,
+      value_note: config.POINTS_ECONOMY.valueNote
+    },
     faqs,
     testimonials
   };

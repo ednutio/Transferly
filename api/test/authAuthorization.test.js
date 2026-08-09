@@ -10,16 +10,19 @@ process.env.TRANSFERLY_OWNER_TELEGRAM_USER_IDS = '9001003';
 process.env.TRANSFERLY_ADMIN_TELEGRAM_USER_IDS = '9001004';
 
 const config = require('../config');
+const { authSessionRepository } = require('../repositories/authSessionRepository');
 const {
   buildRoleClaims,
   reconcileTelegramRole,
   roleFromTelegramUserId
 } = require('../core/auth/telegramAuthorization');
 const {
+  authenticateRequest,
   assertCanAccessUserResource,
   resolveUserIdForRequest
 } = require('../middleware/authenticateRequest');
 const { requireAdminActor } = require('../middleware/requireAdminActor');
+const { signJwt } = require('../utils/jwt');
 
 function invokeMiddleware(middleware, request) {
   let nextError;
@@ -30,6 +33,89 @@ function invokeMiddleware(middleware, request) {
 }
 
 describe('authorization middleware', () => {
+  test('JWT session auth rejects revoked and expired server-side sessions', async () => {
+    const originalFindSession = authSessionRepository.findById;
+    const token = signJwt(
+      {
+        sub: 'jwt-user-1',
+        sid: 'jwt-session-1',
+        jti: 'jwt-token-1'
+      },
+      config.JWT_SECRET,
+      300
+    );
+
+    async function authenticateWithSession(session) {
+      authSessionRepository.findById = async () => session;
+      const request = {
+        headers: {
+          authorization: `Bearer ${token}`
+        }
+      };
+      return new Promise((resolve) => {
+        authenticateRequest(request, {}, (error) => resolve(error || null));
+      });
+    }
+
+    try {
+      let error = await authenticateWithSession({
+        id: 'jwt-session-1',
+        userId: 'jwt-user-1',
+        currentTokenId: 'jwt-token-1',
+        status: 'revoked',
+        expiresAt: new Date(Date.now() + 60_000).toISOString()
+      });
+      assert.equal(error.statusCode, 401);
+      assert.equal(error.code, 'SESSION_INVALID');
+
+      error = await authenticateWithSession({
+        id: 'jwt-session-1',
+        userId: 'jwt-user-1',
+        currentTokenId: 'jwt-token-1',
+        status: 'active',
+        expiresAt: new Date(Date.now() - 60_000).toISOString()
+      });
+      assert.equal(error.statusCode, 401);
+      assert.equal(error.code, 'SESSION_EXPIRED');
+    } finally {
+      authSessionRepository.findById = originalFindSession;
+    }
+  });
+
+  test('static admin API tokens are not accepted as user-scope identities even if mis-listed', async () => {
+    const originalAdminToken = config.ADMIN_API_TOKEN;
+    const originalAdminEnabled = config.ADMIN_AUTH_ENABLED;
+    const originalTokenMap = config.USER_API_TOKEN_MAP;
+    config.ADMIN_API_TOKEN = 'overlap-admin-token';
+    config.ADMIN_AUTH_ENABLED = true;
+    config.USER_API_TOKEN_MAP = {
+      'overlap-admin-token': 'demo-user'
+    };
+
+    const request = {
+      headers: {
+        authorization: 'Bearer overlap-admin-token'
+      }
+    };
+
+    try {
+      await new Promise((resolve, reject) => {
+        authenticateRequest(request, {}, (error) => (error ? reject(error) : resolve()));
+      });
+
+      assert.equal(request.auth.role, 'ADMIN');
+      assert.equal(request.auth.userId, null);
+      assert.throws(
+        () => resolveUserIdForRequest(request, 'demo-user'),
+        (error) => error.statusCode === 401 && error.code === 'USER_AUTH_REQUIRED'
+      );
+    } finally {
+      config.ADMIN_API_TOKEN = originalAdminToken;
+      config.ADMIN_AUTH_ENABLED = originalAdminEnabled;
+      config.USER_API_TOKEN_MAP = originalTokenMap;
+    }
+  });
+
   test('admin routes fail closed even when the legacy admin-token flag is disabled', () => {
     const originalAdminAuthEnabled = config.ADMIN_AUTH_ENABLED;
     config.ADMIN_AUTH_ENABLED = false;

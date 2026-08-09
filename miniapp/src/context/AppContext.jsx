@@ -10,6 +10,7 @@ import {
   cancelInvoice as cancelInvoiceRequest,
   createInvoice as createInvoiceRequest,
   createPayout as createPayoutRequest,
+  createPointsFundingRequest as createPointsFundingRequestRequest,
   createAdminInvoiceTemplate as createAdminInvoiceTemplateRequest,
   createFaq as createFaqRequest,
   createTestimonial as createTestimonialRequest,
@@ -33,6 +34,7 @@ import {
   getAdminWebhookEvent as getAdminWebhookEventRequest,
   getPaymentProviderBalance as getPaymentProviderBalanceRequest,
   getMe,
+  getPointsFundingConfig as getPointsFundingConfigRequest,
   listDeadLetterJobs as listDeadLetterJobsRequest,
   listInvoiceReminderConfigurations as listInvoiceReminderConfigurationsRequest,
   listAdminWebhookEvents as listAdminWebhookEventsRequest,
@@ -56,6 +58,7 @@ import {
   listTopUpOrders as listTopUpOrdersRequest,
   loginWithTelegramMiniApp as loginWithTelegramMiniAppRequest,
   listPayouts as listPayoutsRequest,
+  listPointsFundingRequests as listPointsFundingRequestsRequest,
   previewInvoice as previewInvoiceRequest,
   previewPayout as previewPayoutRequest,
   refreshInvoice as refreshInvoiceRequest,
@@ -65,6 +68,7 @@ import {
   releaseAdminInvoiceFunds as releaseAdminInvoiceFundsRequest,
   sendInvoiceReminder as sendInvoiceReminderRequest,
   setStoredToken,
+  submitPointsFundingEvidence as submitPointsFundingEvidenceRequest,
   suspendInvoiceReminderConfiguration as suspendInvoiceReminderConfigurationRequest,
   updateFaq as updateFaqRequest,
   updateAdminInvoiceTemplate as updateAdminInvoiceTemplateRequest,
@@ -91,6 +95,8 @@ const defaultConfig = {
   brand_color: '#2aabee',
   bank_slip_cost: 10,
   email_receipt_cost: 5,
+  default_service_point_charge: 250,
+  points_value_note: '1 Transferly Point = ₦1',
   referral_bonus: 20,
   signup_bonus: 50,
   total_users: 1240,
@@ -258,6 +264,31 @@ function normalizeTopUpOrder(order) {
     cancelled_at: order.cancelled_at || order.cancelledAt || null,
     created_at: order.created_at || order.createdAt || null,
     updated_at: order.updated_at || order.updatedAt || null
+  };
+}
+
+function normalizeFundingRequest(request) {
+  if (!request) {
+    return request;
+  }
+
+  return {
+    ...request,
+    id: request.id || request.funding_request_id || '',
+    public_reference: request.public_reference || request.publicReference || '',
+    requested_points: Number(request.requested_points ?? request.requestedPoints ?? 0),
+    expected_amount_minor: Number(request.expected_amount_minor ?? request.expectedAmountMinor ?? 0),
+    display_amount: request.display_amount || request.displayAmount || '',
+    payment_reference: request.payment_reference || request.paymentReference || request.public_reference || '',
+    destination_snapshot: request.destination_snapshot || request.destinationSnapshot || {},
+    user_transaction_reference: request.user_transaction_reference || request.userTransactionReference || '',
+    admin_note: request.admin_note || request.adminNote || '',
+    rejection_reason: request.rejection_reason || request.rejectionReason || '',
+    created_at: request.created_at || request.createdAt || null,
+    submitted_at: request.submitted_at || request.submittedAt || null,
+    reviewed_at: request.reviewed_at || request.reviewedAt || null,
+    credited_at: request.credited_at || request.creditedAt || null,
+    possible_duplicate: Boolean(request.possible_duplicate ?? request.possibleDuplicate ?? false)
   };
 }
 
@@ -439,6 +470,8 @@ export function AppContextProvider({ children }) {
   const [lastInitializationIssue, setLastInitializationIssue] = useState(null);
   const [topUpOrders, setTopUpOrdersState] = useState([]);
   const [adminTopUpOrders, setAdminTopUpOrdersState] = useState([]);
+  const [pointsFundingConfig, setPointsFundingConfigState] = useState({ packages: [], payment_destination: null, evidence_policy: null });
+  const [pointsFundingRequests, setPointsFundingRequestsState] = useState([]);
   const [paymentProviders, setPaymentProvidersState] = useState([]);
   const [providerCapabilities, setProviderCapabilitiesState] = useState([]);
   const [providerCapabilitiesLoaded, setProviderCapabilitiesLoaded] = useState(false);
@@ -456,7 +489,14 @@ export function AppContextProvider({ children }) {
     }
 
     if (payload.platform) {
-      setConfigState((previous) => ({ ...previous, ...payload.platform }));
+      setConfigState((previous) => ({
+        ...previous,
+        ...payload.platform,
+        ...(payload.economy ? {
+          default_service_point_charge: payload.economy.default_service_point_charge,
+          points_value_note: payload.economy.value_note
+        } : {})
+      }));
     }
 
     setFaqsState(sortByOrderIndex(payload.faqs || []));
@@ -496,6 +536,8 @@ export function AppContextProvider({ children }) {
       setLastSyncedAt(null);
       setTopUpOrdersState([]);
       setAdminTopUpOrdersState([]);
+      setPointsFundingConfigState({ packages: [], payment_destination: null, evidence_policy: null });
+      setPointsFundingRequestsState([]);
       setPaymentProvidersState([]);
       setProviderHealthState([]);
       setProviderBalancesState({});
@@ -510,6 +552,9 @@ export function AppContextProvider({ children }) {
     const nextTopUpOrders = Array.isArray(snapshot.topUpOrders)
       ? snapshot.topUpOrders.map(normalizeTopUpOrder)
       : loadTopUpOrders(nextUser?.id).map(normalizeTopUpOrder);
+    const nextFundingRequests = Array.isArray(snapshot.pointsFundingRequests)
+      ? snapshot.pointsFundingRequests.map(normalizeFundingRequest)
+      : [];
     const nextInvoices = readCollectionSnapshot(snapshot.invoices);
     const nextPayouts = readCollectionSnapshot(snapshot.payouts);
 
@@ -525,6 +570,7 @@ export function AppContextProvider({ children }) {
     setInitializationError(null);
     setLastSyncedAt(new Date().toISOString());
     setTopUpOrdersState(nextTopUpOrders);
+    setPointsFundingRequestsState(nextFundingRequests);
 
     return {
       user: nextUser,
@@ -908,6 +954,34 @@ export function AppContextProvider({ children }) {
     }
   }, []);
 
+  const fetchPointsFundingConfig = useCallback(async () => {
+    try {
+      const payload = await getPointsFundingConfigRequest();
+      const nextConfig = {
+        packages: Array.isArray(payload?.packages) ? payload.packages : [],
+        payment_destination: payload?.payment_destination || null,
+        evidence_policy: payload?.evidence_policy || null
+      };
+      setPointsFundingConfigState(nextConfig);
+      return nextConfig;
+    } catch (error) {
+      console.error('Failed to fetch points funding config', error);
+      return { packages: [], payment_destination: null, evidence_policy: null };
+    }
+  }, []);
+
+  const fetchPointsFundingRequests = useCallback(async () => {
+    try {
+      const payload = await listPointsFundingRequestsRequest();
+      const requests = Array.isArray(payload?.data) ? payload.data.map(normalizeFundingRequest) : [];
+      setPointsFundingRequestsState(requests);
+      return requests;
+    } catch (error) {
+      console.error('Failed to fetch points funding requests', error);
+      return [];
+    }
+  }, []);
+
   const authenticateTelegramMiniApp = useCallback(async () => {
     if (!telegramInitData) {
       authStateManager.recordError({
@@ -1158,6 +1232,15 @@ export function AppContextProvider({ children }) {
     };
   }, [telegramInitData, authState?.state, authenticateTelegramMiniApp]);
 
+  useEffect(() => {
+    if (!user?.id) {
+      return;
+    }
+
+    void fetchPointsFundingConfig();
+    void fetchPointsFundingRequests();
+  }, [fetchPointsFundingConfig, fetchPointsFundingRequests, user?.id]);
+
   const retryInitialization = useCallback(() => {
     authStateManager.resetRetries();
     authStateManager.clearError();
@@ -1186,6 +1269,8 @@ export function AppContextProvider({ children }) {
     setLastInitializationIssue(null);
     setTopUpOrdersState([]);
     setAdminTopUpOrdersState([]);
+    setPointsFundingConfigState({ packages: [], payment_destination: null, evidence_policy: null });
+    setPointsFundingRequestsState([]);
     setPaymentProvidersState([]);
     setProviderHealthState([]);
     setProviderBalancesState({});
@@ -1382,6 +1467,8 @@ export function AppContextProvider({ children }) {
       setLastSyncedAt(null);
       setTopUpOrdersState([]);
       setAdminTopUpOrdersState([]);
+      setPointsFundingConfigState({ packages: [], payment_destination: null, evidence_policy: null });
+      setPointsFundingRequestsState([]);
       setPaymentProvidersState([]);
       setProviderHealthState([]);
       setProviderBalancesState({});
@@ -1439,6 +1526,51 @@ export function AppContextProvider({ children }) {
       return { success: false, message: error.message };
     }
   }, [fetchCommandCenter, topUpOrders, user?.id]);
+
+  const createPointsFundingRequest = useCallback(async (input = {}) => {
+    if (!user?.id) {
+      return { success: false, message: 'Authentication required' };
+    }
+
+    try {
+      const payload = await createPointsFundingRequestRequest({
+        packageId: input.packageId,
+        userNote: input.userNote || ''
+      });
+      const fundingRequest = normalizeFundingRequest(payload?.funding_request);
+      setPointsFundingRequestsState((previous) => upsertByKey(previous, fundingRequest, 'id'));
+      if (payload?.payment_destination) {
+        setPointsFundingConfigState((previous) => ({
+          ...previous,
+          payment_destination: payload.payment_destination
+        }));
+      }
+      fetchCommandCenter();
+      return { success: true, fundingRequest, paymentDestination: payload?.payment_destination || null };
+    } catch (error) {
+      return { success: false, message: error.message };
+    }
+  }, [fetchCommandCenter, user?.id]);
+
+  const submitPointsFundingEvidence = useCallback(async (requestId, input = {}) => {
+    if (!user?.id) {
+      return { success: false, message: 'Authentication required' };
+    }
+
+    try {
+      const payload = await submitPointsFundingEvidenceRequest(requestId, {
+        evidence: input.evidence,
+        userTransactionReference: input.userTransactionReference || '',
+        userNote: input.userNote || ''
+      });
+      const fundingRequest = normalizeFundingRequest(payload?.funding_request);
+      setPointsFundingRequestsState((previous) => upsertByKey(previous, fundingRequest, 'id'));
+      fetchCommandCenter();
+      return { success: true, fundingRequest };
+    } catch (error) {
+      return { success: false, message: error.message };
+    }
+  }, [fetchCommandCenter, user?.id]);
 
   const completeTopUpOrder = useCallback(async (orderId, notes) => {
     try {
@@ -1811,6 +1943,8 @@ export function AppContextProvider({ children }) {
     refreshClientHealth,
     topUpOrders,
     adminTopUpOrders,
+    pointsFundingConfig,
+    pointsFundingRequests,
     paymentProviders,
     providerCapabilities,
     providerCapabilitiesLoaded,
@@ -1838,6 +1972,8 @@ export function AppContextProvider({ children }) {
     fetchPayouts,
     fetchTopUpOrders,
     fetchAdminTopUpOrders,
+    fetchPointsFundingConfig,
+    fetchPointsFundingRequests,
     createInvoice,
     previewInvoice,
     createPayout,
@@ -1866,6 +2002,8 @@ export function AppContextProvider({ children }) {
     runPaymentReconciliation,
     createTopUpOrder,
     updateTopUpOrderStatus,
+    createPointsFundingRequest,
+    submitPointsFundingEvidence,
     completeTopUpOrder,
     cancelTopUpOrder,
     faqs,

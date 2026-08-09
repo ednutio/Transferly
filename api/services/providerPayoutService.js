@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 
 const config = require('../config');
+const { transaction } = require('../db');
 const { StripeClient } = require('../adapters/stripeClient');
 const { presentPayout } = require('../presenters/paymentPresenter');
 const { payoutRepository } = require('../repositories/payoutRepository');
@@ -253,63 +254,77 @@ async function requestStripePayout(input) {
         ? PAYOUT_STATUS.PENDING_APPROVAL
         : PAYOUT_STATUS.DENIED;
 
-  const payout = await payoutRepository.create({
-    id: payoutId,
-    userId: input.userId,
-    idempotencyKey: input.idempotencyKey,
-    senderBatchId,
-    status: initialStatus,
-    riskDecision: riskResult.decision,
-    recipientType: input.recipientType || 'STRIPE_ACCOUNT',
-    receiver: input.receiver,
-    receiverCountryCode: input.receiverCountryCode,
-    amountCents,
-    currencyCode: currency,
-    note: input.note,
-    metadata: {
-      ...(input.metadata || {}),
-      provider: 'stripe',
-      provider_resource: 'transfer',
-      provider_payout_mode: config.STRIPE_PAYOUT_MODE,
-      stripe_destination_account_id: destinationAccountId,
-      stripe_connected_account_local_id: connectedAccount?.id || null,
-      stripe_connected_account_status: connectedAccount?.status || 'unregistered',
-      provider_balance_checked_at: new Date().toISOString(),
-      provider_available_cents: providerAvailableCents,
-      pricing: {
-        requested_amount_cents: pricing.requestedAmountCents,
-        fee_cents: pricing.feeCents,
-        total_debit_cents: pricing.totalDebitCents,
-        fee_fixed_cents: pricing.feeFixedCents,
-        fee_percentage_bps: pricing.feePercentageBps
-      }
-    }
-  });
-
-  await riskFlagRepository.createMany(
-    riskResult.flags.map((flag) => ({
+  const payout = await transaction(async (client) => {
+    const created = await payoutRepository.create({
+      id: payoutId,
       userId: input.userId,
-      payoutId: payout.id,
-      ruleCode: flag.ruleCode,
-      severity: flag.severity,
-      reason: flag.reason,
-      metadata: flag.metadata || {}
-    }))
-  );
-
-  await auditLogService.log({
-    actorType: input.actorType || AUDIT_ACTOR_TYPE.USER,
-    actorId: input.actorId || input.userId,
-    action: 'payout.requested',
-    entityType: 'payout',
-    entityId: payout.id,
-    metadata: {
-      provider: 'stripe',
+      idempotencyKey: input.idempotencyKey,
+      senderBatchId,
+      status: initialStatus,
       riskDecision: riskResult.decision,
-      feeCents: pricing.feeCents,
-      totalDebitCents: pricing.totalDebitCents,
-      destinationAccountId
+      recipientType: input.recipientType || 'STRIPE_ACCOUNT',
+      receiver: input.receiver,
+      receiverCountryCode: input.receiverCountryCode,
+      amountCents,
+      currencyCode: currency,
+      note: input.note,
+      metadata: {
+        ...(input.metadata || {}),
+        provider: 'stripe',
+        provider_resource: 'transfer',
+        provider_payout_mode: config.STRIPE_PAYOUT_MODE,
+        stripe_destination_account_id: destinationAccountId,
+        stripe_connected_account_local_id: connectedAccount?.id || null,
+        stripe_connected_account_status: connectedAccount?.status || 'unregistered',
+        provider_balance_checked_at: new Date().toISOString(),
+        provider_available_cents: providerAvailableCents,
+        pricing: {
+          requested_amount_cents: pricing.requestedAmountCents,
+          fee_cents: pricing.feeCents,
+          total_debit_cents: pricing.totalDebitCents,
+          fee_fixed_cents: pricing.feeFixedCents,
+          fee_percentage_bps: pricing.feePercentageBps
+        }
+      }
+    }, client);
+
+    await riskFlagRepository.createMany(
+      riskResult.flags.map((flag) => ({
+        userId: input.userId,
+        payoutId: created.id,
+        ruleCode: flag.ruleCode,
+        severity: flag.severity,
+        reason: flag.reason,
+        metadata: flag.metadata || {}
+      })),
+      client
+    );
+
+    await auditLogService.log({
+      actorType: input.actorType || AUDIT_ACTOR_TYPE.USER,
+      actorId: input.actorId || input.userId,
+      action: 'payout.requested',
+      entityType: 'payout',
+      entityId: created.id,
+      metadata: {
+        provider: 'stripe',
+        riskDecision: riskResult.decision,
+        feeCents: pricing.feeCents,
+        totalDebitCents: pricing.totalDebitCents,
+        destinationAccountId
+      }
+    }, client);
+
+    if (riskResult.decision !== RISK_DECISION.BLOCKED) {
+      await ledgerService.reservePayoutFundsInTransaction({
+        userId: input.userId,
+        payoutId: created.id,
+        amountCents: pricing.totalDebitCents,
+        currencyCode: currency
+      }, client);
     }
+
+    return created;
   });
 
   if (riskResult.decision === RISK_DECISION.BLOCKED) {
@@ -318,13 +333,6 @@ async function requestStripePayout(input) {
       nextAction: 'NONE'
     };
   }
-
-  await ledgerService.reservePayoutFunds({
-    userId: input.userId,
-    payoutId: payout.id,
-    amountCents: pricing.totalDebitCents,
-    currencyCode: currency
-  });
 
   return {
     ...payoutTracking(payout),

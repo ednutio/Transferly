@@ -1,13 +1,49 @@
 const { assertCanAccessUserResource } = require('../middleware/authenticateRequest');
 const {
   createTopUpOrderSchema,
+  createFundingRequestSchema,
+  fundingRequestParamsSchema,
+  submitFundingEvidenceSchema,
   topUpOrderParamsSchema,
   updateTopUpOrderStatusSchema,
   updateCurrentUserProfileSchema,
   userPointsParamsSchema
 } = require('../schemas/slipcraftUserSchemas');
 const { slipcraftUserService } = require('../services/slipcraftUserService');
+const { pointsFundingService } = require('../services/pointsFundingService');
 const { topUpOrderService } = require('../services/topUpOrderService');
+
+async function getFundingConfigController(_request, response) {
+  response.json(await pointsFundingService.getFundingConfig());
+}
+
+async function listCurrentUserFundingRequestsController(request, response) {
+  response.json(await pointsFundingService.listUserFundingRequests(request.auth.userId));
+}
+
+async function createCurrentUserFundingRequestController(request, response) {
+  const body = createFundingRequestSchema.parse(request.body || {});
+  const result = await pointsFundingService.createFundingRequest({
+    userId: request.auth.userId,
+    packageId: body.packageId,
+    userNote: body.userNote,
+    idempotencyKey: request.idempotencyKey
+  });
+  response.status(201).json(result);
+}
+
+async function submitCurrentUserFundingEvidenceController(request, response) {
+  const params = fundingRequestParamsSchema.parse(request.params || {});
+  const body = submitFundingEvidenceSchema.parse(request.body || {});
+  const result = await pointsFundingService.submitEvidence({
+    userId: request.auth.userId,
+    requestId: params.id,
+    evidence: body.evidence,
+    userTransactionReference: body.userTransactionReference,
+    userNote: body.userNote
+  });
+  response.json(result);
+}
 
 async function getUserPointsController(request, response) {
   const params = userPointsParamsSchema.parse(request.params || {});
@@ -47,10 +83,14 @@ async function updateCurrentUserTopUpOrderStatusController(request, response) {
 }
 
 module.exports = {
+  createCurrentUserFundingRequestController,
   createCurrentUserTopUpOrderController,
   deleteCurrentUserAccountController,
+  getFundingConfigController,
   getUserPointsController,
+  listCurrentUserFundingRequestsController,
   listCurrentUserTopUpOrdersController,
+  submitCurrentUserFundingEvidenceController,
   updateCurrentUserTopUpOrderStatusController,
   updateCurrentUserProfileController
 };

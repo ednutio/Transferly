@@ -14,7 +14,8 @@ const {
   ORDER_ATTEMPT_STATUS,
   ORDER_QUEUE_STATUS,
   ORDER_STATUS,
-  POINT_RESERVATION_STATUS
+  POINT_RESERVATION_STATUS,
+  RISK_DOMAIN
 } = require('../utils/constants');
 const { hashCanonicalJson } = require('../utils/canonicalJson');
 const { AppError } = require('../utils/errors');
@@ -29,6 +30,8 @@ const { catalogueService } = require('./catalogueService');
 const { generationService } = require('./generationService');
 const { pointReservationService } = require('./pointReservationService');
 const { pointLedgerService } = require('./pointLedgerService');
+const { pointPricingService } = require('./pointPricingService');
+const { riskEngineService } = require('./riskEngineService');
 const { serviceInputValidationService } = require('./serviceInputValidationService');
 
 const CREATE_ORDER_OPERATION = 'orders.create';
@@ -107,40 +110,16 @@ function legacyOrderMatchesRequest(order, requestIdentity) {
   );
 }
 
-function normalizePointCost(value) {
-  const normalized = Number(value || 0);
-  if (!Number.isInteger(normalized) || normalized < 0) {
-    throw new AppError(500, 'INVALID_SERVICE_POINT_COST', 'Service point cost must be a non-negative integer.');
-  }
-
-  return normalized;
-}
-
-function getServicePointCost(service) {
-  const legacyPointCost =
-    service.metadata?.pointCost ??
-    service.metadata?.point_cost ??
-    service.metadata?.cost_points;
-  const pointPrice = service.pointPrice;
-
-  // Additive migrations cannot distinguish an explicit free price from the
-  // default zero assigned to an older row. Preserve an existing metadata cost
-  // until catalogue data has been reconciled into point_price.
-  return normalizePointCost(
-    Number(pointPrice) > 0 || legacyPointCost === undefined
-      ? pointPrice
-      : legacyPointCost
-  );
-}
-
 function serializeService(service) {
+  const pointCost = pointPricingService.getServicePointCost(service);
   return {
     id: service.id,
     slug: service.slug,
     title: service.title,
     category: service.category,
     description: service.description,
-    point_price: service.pointPrice,
+    point_price: pointCost,
+    configured_point_price: service.pointPrice,
     input_schema: service.inputSchema,
     output_type: service.outputType,
     execution_mode: service.executionMode,
@@ -309,7 +288,9 @@ async function resolveServiceAndTemplate(input, client = db) {
   return {
     service,
     template,
-    pointCost: normalizePointCost(template?.costPoints ?? getServicePointCost(service))
+    pointCost: template?.costPoints === null || template?.costPoints === undefined
+      ? pointPricingService.getServicePointCost(service)
+      : pointPricingService.getServicePointCost({ ...service, pointPrice: template.costPoints, configuration: {} })
   };
 }
 
@@ -528,8 +509,35 @@ async function createOrder(input) {
       service,
       template
     });
+    const riskEvaluation = await riskEngineService.evaluateEvent(
+      {
+        eventType: 'SERVICE_REQUESTED',
+        domain: RISK_DOMAIN.SERVICE,
+        userId: input.userId,
+        source: 'order-service',
+        resourceType: 'service_order_request',
+        resourceId: idempotencyKey,
+        correlationId: `order:${input.userId}:${idempotencyKey}`,
+        metadata: {
+          serviceSlug: service.slug,
+          serviceTemplateKey: template?.templateKey || null,
+          pointCost
+        }
+      },
+      { actorId: input.userId, client }
+    );
+    if (['REQUIRE_REVIEW', 'REQUIRE_VERIFICATION', 'TEMPORARILY_RESTRICT', 'BLOCK'].includes(riskEvaluation.decision.decision)) {
+      throw new AppError(403, 'ACTION_REQUIRES_ADDITIONAL_VERIFICATION', 'This action requires additional verification before continuing.', {
+        decision: riskEvaluation.decision.decision,
+        riskLevel: riskEvaluation.decision.riskLevel
+      });
+    }
     if (availablePoints < pointCost) {
-      throw new AppError(400, 'INSUFFICIENT_POINTS', 'Not enough points to create this order.');
+      throw new AppError(400, 'INSUFFICIENT_POINTS', 'Not enough points to create this order.', {
+        requiredPoints: pointCost,
+        availablePoints,
+        shortfallPoints: pointCost - availablePoints
+      });
     }
 
     let order = await orderRepository.create(

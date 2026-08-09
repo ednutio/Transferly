@@ -49,6 +49,20 @@ test("provider routes expose bot-friendly provider scoped endpoints", () => {
   assert.equal(url, "https://api.transferly.example/api/providers/stripe/invoices?limit=10");
 });
 
+test("admin routes expose points funding handoff endpoints without chat-owned workflow", () => {
+  assert.equal(adminRoutes.financeOverview, "/api/admin/finance/overview");
+  assert.equal(adminRoutes.financeTransactions, "/api/admin/finance/transactions");
+  assert.equal(adminRoutes.financeReconciliationAlerts, "/api/admin/finance/reconciliation-alerts");
+  assert.equal(adminRoutes.unmatchedPayments, "/api/admin/payments/unmatched");
+  assert.equal(adminRoutes.riskOverview, "/api/admin/risk/overview");
+  assert.equal(adminRoutes.riskCases, "/api/admin/risk/cases");
+  assert.equal(adminRoutes.riskSignals, "/api/admin/risk/signals");
+  assert.equal(adminRoutes.riskCase("RC-82931"), "/api/admin/risk/cases/RC-82931");
+  assert.equal(adminRoutes.pointsFunding, "/api/admin/points-funding");
+  assert.equal(adminRoutes.pointsFundingRequest("funding-1"), "/api/admin/points-funding/funding-1");
+  assert.equal(adminRoutes.pointsFundingApprove("funding-1"), "/api/admin/points-funding/funding-1/approve");
+});
+
 test("mutation idempotency keys include the bot actor, route, and known entity hint", () => {
   const key = createMutationIdempotencyKey("/api/admin/payouts/payout-1/approve", {
     payoutId: "payout-1",

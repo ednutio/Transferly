@@ -533,7 +533,7 @@ export function getServicePreview(service) {
 
 export function getServiceEstimatedCost(service, config) {
   if (service.slug === 'faker-data') {
-    return Number(config?.bank_slip_cost || 10);
+    return Number(config?.default_service_point_charge || 250);
   }
 
   return null;

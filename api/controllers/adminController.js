@@ -1,6 +1,11 @@
 const { dispatchPaymentReconciliation, dispatchPayoutProcessing } = require('../jobs/dispatchers');
 const {
   adminAdjustUserPointsSchema,
+  adminFundingApprovalSchema,
+  adminFundingAssignSchema,
+  adminFundingInfoRequestSchema,
+  adminFundingRejectSchema,
+  adminFundingRequestParamsSchema,
   adminReconcileUserPointsSchema,
   adminConfigUpdateSchema,
   adminFaqCreateSchema,
@@ -16,9 +21,13 @@ const {
   adminTestimonialParamsSchema,
   adminTestimonialUpdateSchema,
   adminUserIdParamsSchema,
+  adminFinanceAlertsQuerySchema,
+  adminFinanceTransactionsQuerySchema,
+  adminPaymentTransactionsQuerySchema,
   listPaymentOpsIssuesQuerySchema,
   listInvoiceReminderConfigurationsQuerySchema,
   listAdminInvoicesQuerySchema,
+  listAdminFundingRequestsQuerySchema,
   listAdminPayoutsQuerySchema,
   listTopUpOrdersQuerySchema,
   listDeadLetterJobsQuerySchema,
@@ -44,7 +53,12 @@ const {
   reconciliationMismatchQuerySchema,
   riskFlagAssignSchema,
   riskFlagEscalateSchema,
-  riskFlagNoteSchema
+  riskFlagNoteSchema,
+  listRiskCasesQuerySchema,
+  listRiskSignalsQuerySchema,
+  riskCaseParamsSchema,
+  riskCaseStatusUpdateSchema,
+  riskCaseFalsePositiveSchema
 } = require('../schemas/adminSchemas');
 const {
   presentAdminPayout,
@@ -57,7 +71,10 @@ const {
   presentPaymentOpsIssue,
   presentProviderHealthReport,
   presentQueueOverview,
+  presentRiskCase,
   presentRiskFlag,
+  presentRiskProfile,
+  presentRiskSignal,
   presentWebhookEvent,
   presentWebhookEventDetail
 } = require('../presenters/adminPresenter');
@@ -76,6 +93,8 @@ const { providerBalanceService } = require('../services/providerBalanceService')
 const { providerInvoiceService } = require('../services/providerInvoiceService');
 const { invoiceTemplateService } = require('../services/invoiceTemplateService');
 const { paymentOpsIssueService } = require('../services/paymentOpsIssueService');
+const { financeOpsService } = require('../services/financeOpsService');
+const { pointsFundingService } = require('../services/pointsFundingService');
 const { providerHealthService } = require('../services/providerHealthService');
 const { providerReadinessReportService } = require('../services/providerReadinessReportService');
 const { paypalPayoutService } = require('../services/paypalPayoutService');
@@ -84,6 +103,7 @@ const { slipcraftUserService } = require('../services/slipcraftUserService');
 const { stripeConnectedAccountService } = require('../services/stripeConnectedAccountService');
 const { topUpOrderService } = require('../services/topUpOrderService');
 const { reconciliationTimelineService } = require('../services/reconciliationTimelineService');
+const { riskEngineService } = require('../services/riskEngineService');
 const { AUDIT_ACTOR_TYPE } = require('../utils/constants');
 
 async function approvePayoutController(request, response) {
@@ -482,10 +502,94 @@ async function listAdminUsersController(_request, response) {
   });
 }
 
+async function getAdminFinanceOverviewController(_request, response) {
+  response.json({ overview: await financeOpsService.getOverview() });
+}
+
+async function listAdminFinanceTransactionsController(request, response) {
+  const query = adminFinanceTransactionsQuerySchema.parse(request.query || {});
+  response.json(await financeOpsService.listTransactions(query));
+}
+
+async function getAdminUserFinanceProfileController(request, response) {
+  const params = adminUserIdParamsSchema.parse(request.params || {});
+  response.json({ finance_profile: await financeOpsService.getUserFinanceProfile(params.id) });
+}
+
+async function listAdminFinanceReconciliationAlertsController(request, response) {
+  const query = adminFinanceAlertsQuerySchema.parse(request.query || {});
+  response.json(await financeOpsService.listReconciliationAlerts(query));
+}
+
+async function listAdminPaymentTransactionsController(request, response) {
+  const query = adminPaymentTransactionsQuerySchema.parse(request.query || {});
+  response.json(await financeOpsService.listPaymentTransactions({ matchStatus: 'NO_MATCH', ...query }));
+}
+
 async function listTopUpOrdersController(request, response) {
   const query = listTopUpOrdersQuerySchema.parse(request.query || {});
   const orders = await topUpOrderService.listOrders(query);
   response.json({ data: orders });
+}
+
+async function listAdminFundingRequestsController(request, response) {
+  const query = listAdminFundingRequestsQuerySchema.parse(request.query || {});
+  response.json(await pointsFundingService.listAdminFundingRequests(query));
+}
+
+async function getAdminFundingRequestController(request, response) {
+  const params = adminFundingRequestParamsSchema.parse(request.params || {});
+  response.json(await pointsFundingService.getAdminFundingRequest(params.id));
+}
+
+async function markAdminFundingRequestUnderReviewController(request, response) {
+  const params = adminFundingRequestParamsSchema.parse(request.params || {});
+  response.json(await pointsFundingService.markUnderReview({
+    requestId: params.id,
+    adminActorId: request.adminActorId
+  }));
+}
+
+async function approveAdminFundingRequestController(request, response) {
+  const params = adminFundingRequestParamsSchema.parse(request.params || {});
+  const body = adminFundingApprovalSchema.parse(request.body || {});
+  response.json(await pointsFundingService.approveFundingRequest({
+    requestId: params.id,
+    adminActorId: request.adminActorId,
+    adminNote: body.adminNote,
+    idempotencyKey: request.idempotencyKey
+  }));
+}
+
+async function rejectAdminFundingRequestController(request, response) {
+  const params = adminFundingRequestParamsSchema.parse(request.params || {});
+  const body = adminFundingRejectSchema.parse(request.body || {});
+  response.json(await pointsFundingService.rejectFundingRequest({
+    requestId: params.id,
+    adminActorId: request.adminActorId,
+    rejectionReason: body.rejectionReason,
+    adminNote: body.adminNote
+  }));
+}
+
+async function requestAdminFundingMoreInfoController(request, response) {
+  const params = adminFundingRequestParamsSchema.parse(request.params || {});
+  const body = adminFundingInfoRequestSchema.parse(request.body || {});
+  response.json(await pointsFundingService.requestMoreInformation({
+    requestId: params.id,
+    adminActorId: request.adminActorId,
+    adminNote: body.adminNote
+  }));
+}
+
+async function assignAdminFundingRequestController(request, response) {
+  const params = adminFundingRequestParamsSchema.parse(request.params || {});
+  const body = adminFundingAssignSchema.parse(request.body || {});
+  response.json(await pointsFundingService.assignFundingRequest({
+    requestId: params.id,
+    adminActorId: request.adminActorId,
+    assignedTo: body.assignedTo
+  }));
 }
 
 async function completeTopUpOrderController(request, response) {
@@ -819,9 +923,64 @@ async function addRiskFlagNoteController(request, response) {
   response.status(201).json({ note });
 }
 
+async function getRiskOverviewController(_request, response) {
+  response.json({ overview: await riskEngineService.getOverview() });
+}
+
+async function listRiskCasesController(request, response) {
+  const query = listRiskCasesQuerySchema.parse(request.query || {});
+  const cases = await riskEngineService.listCases(query);
+  response.json({ data: cases.map(presentRiskCase) });
+}
+
+async function getRiskCaseController(request, response) {
+  const params = riskCaseParamsSchema.parse(request.params || {});
+  const riskCase = await riskEngineService.getCase(params.id);
+  response.json({ case: presentRiskCase(riskCase) });
+}
+
+async function updateRiskCaseStatusController(request, response) {
+  const params = riskCaseParamsSchema.parse(request.params || {});
+  const body = riskCaseStatusUpdateSchema.parse(request.body || {});
+  const riskCase = await riskEngineService.updateCaseStatus({
+    caseId: params.id,
+    status: body.status,
+    reason: body.reason,
+    assignedTo: body.assignedTo,
+    adminActorId: request.adminActorId
+  });
+  response.json({ case: presentRiskCase(riskCase) });
+}
+
+async function markRiskCaseFalsePositiveController(request, response) {
+  const params = riskCaseParamsSchema.parse(request.params || {});
+  const body = riskCaseFalsePositiveSchema.parse(request.body || {});
+  const riskCase = await riskEngineService.updateCaseStatus({
+    caseId: params.id,
+    status: 'FALSE_POSITIVE',
+    reason: body.reason,
+    adminActorId: request.adminActorId
+  });
+  response.json({ case: presentRiskCase(riskCase) });
+}
+
+async function listRiskSignalsController(request, response) {
+  const query = listRiskSignalsQuerySchema.parse(request.query || {});
+  const signals = await riskEngineService.listSignals(query);
+  response.json({ data: signals.map(presentRiskSignal) });
+}
+
+async function getAdminUserRiskProfileController(request, response) {
+  const params = adminUserIdParamsSchema.parse(request.params || {});
+  const profile = await riskEngineService.getUserRiskProfile(params.id);
+  response.json({ risk_profile: presentRiskProfile(profile) });
+}
+
 module.exports = {
   acknowledgePaymentOpsIssueController,
   adjustAdminUserPointsController,
+  assignAdminFundingRequestController,
+  approveAdminFundingRequestController,
   approvePayoutController,
   addInvoiceNoteController,
   addPayoutNoteController,
@@ -838,17 +997,30 @@ module.exports = {
   deleteAdminFaqController,
   deleteAdminInvoiceTemplateController,
   deleteAdminTestimonialController,
+  getAdminFundingRequestController,
+  getAdminFinanceOverviewController,
+  getAdminUserRiskProfileController,
+  getAdminUserFinanceProfileController,
+  getRiskOverviewController,
+  getRiskCaseController,
   rejectPayoutController,
   refreshAdminInvoiceController,
   releaseInvoiceFundsController,
   markInvoiceReviewRequiredController,
+  markAdminFundingRequestUnderReviewController,
   listAdminUsersController,
+  listAdminFundingRequestsController,
+  listAdminFinanceTransactionsController,
+  listAdminFinanceReconciliationAlertsController,
+  listAdminPaymentTransactionsController,
   listTopUpOrdersController,
   listAdminInvoiceTemplatesController,
   listAdminPayoutsController,
   listAdminInvoicesController,
   listPaymentOpsIssuesController,
   listRiskFlagsController,
+  listRiskCasesController,
+  listRiskSignalsController,
   listWebhookEventsController,
   getWebhookEventController,
   ignoreWebhookEventController,
@@ -865,7 +1037,9 @@ module.exports = {
   getAdminUserPointReconciliationController,
   listDeadLetterJobsController,
   recoverDeadLetterJobController,
+  rejectAdminFundingRequestController,
   reconcileAdminUserPointsController,
+  requestAdminFundingMoreInfoController,
   listPaymentProviderInvoiceFeaturesController,
   listPaymentProvidersController,
   listStripeConnectedAccountsController,
@@ -884,5 +1058,7 @@ module.exports = {
   unholdPayoutController,
   assignRiskFlagController,
   escalateRiskFlagController,
-  addRiskFlagNoteController
+  addRiskFlagNoteController,
+  updateRiskCaseStatusController,
+  markRiskCaseFalsePositiveController
 };

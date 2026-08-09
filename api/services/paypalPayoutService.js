@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto');
 
 const config = require('../config');
+const { transaction } = require('../db');
 const { PayPalClient } = require('../adapters/paypalClient');
 const { presentPayout } = require('../presenters/paymentPresenter');
 const { payoutBatchRepository } = require('../repositories/payoutBatchRepository');
@@ -291,53 +292,67 @@ async function requestPayout(input) {
         ? PAYOUT_STATUS.PENDING_APPROVAL
         : PAYOUT_STATUS.DENIED;
 
-  const payout = await payoutRepository.create({
-    id: payoutId,
-    userId: input.userId,
-    idempotencyKey: input.idempotencyKey,
-    senderBatchId,
-    status: initialStatus,
-    riskDecision: riskResult.decision,
-    recipientType: input.recipientType,
-    receiver: input.receiver,
-    receiverCountryCode: input.receiverCountryCode,
-    amountCents,
-    currencyCode: currency,
-    note: input.note,
-    metadata: {
-      ...(input.metadata || {}),
-      pricing: {
-        requested_amount_cents: pricing.requestedAmountCents,
-        fee_cents: pricing.feeCents,
-        total_debit_cents: pricing.totalDebitCents,
-        fee_fixed_cents: pricing.feeFixedCents,
-        fee_percentage_bps: pricing.feePercentageBps
-      }
-    }
-  });
-
-  await riskFlagRepository.createMany(
-    riskResult.flags.map((flag) => ({
+  const payout = await transaction(async (client) => {
+    const created = await payoutRepository.create({
+      id: payoutId,
       userId: input.userId,
-      payoutId: payout.id,
-      ruleCode: flag.ruleCode,
-      severity: flag.severity,
-      reason: flag.reason,
-      metadata: flag.metadata || {}
-    }))
-  );
-
-  await auditLogService.log({
-    actorType: AUDIT_ACTOR_TYPE.USER,
-    actorId: input.userId,
-    action: 'payout.requested',
-    entityType: 'payout',
-    entityId: payout.id,
-    metadata: {
+      idempotencyKey: input.idempotencyKey,
+      senderBatchId,
+      status: initialStatus,
       riskDecision: riskResult.decision,
-      feeCents: pricing.feeCents,
-      totalDebitCents: pricing.totalDebitCents
+      recipientType: input.recipientType,
+      receiver: input.receiver,
+      receiverCountryCode: input.receiverCountryCode,
+      amountCents,
+      currencyCode: currency,
+      note: input.note,
+      metadata: {
+        ...(input.metadata || {}),
+        pricing: {
+          requested_amount_cents: pricing.requestedAmountCents,
+          fee_cents: pricing.feeCents,
+          total_debit_cents: pricing.totalDebitCents,
+          fee_fixed_cents: pricing.feeFixedCents,
+          fee_percentage_bps: pricing.feePercentageBps
+        }
+      }
+    }, client);
+
+    await riskFlagRepository.createMany(
+      riskResult.flags.map((flag) => ({
+        userId: input.userId,
+        payoutId: created.id,
+        ruleCode: flag.ruleCode,
+        severity: flag.severity,
+        reason: flag.reason,
+        metadata: flag.metadata || {}
+      })),
+      client
+    );
+
+    await auditLogService.log({
+      actorType: AUDIT_ACTOR_TYPE.USER,
+      actorId: input.userId,
+      action: 'payout.requested',
+      entityType: 'payout',
+      entityId: created.id,
+      metadata: {
+        riskDecision: riskResult.decision,
+        feeCents: pricing.feeCents,
+        totalDebitCents: pricing.totalDebitCents
+      }
+    }, client);
+
+    if (riskResult.decision !== RISK_DECISION.BLOCKED) {
+      await ledgerService.reservePayoutFundsInTransaction({
+        userId: input.userId,
+        payoutId: created.id,
+        amountCents: pricing.totalDebitCents,
+        currencyCode: currency
+      }, client);
     }
+
+    return created;
   });
 
   if (riskResult.decision === RISK_DECISION.BLOCKED) {
@@ -346,13 +361,6 @@ async function requestPayout(input) {
       nextAction: 'NONE'
     };
   }
-
-  await ledgerService.reservePayoutFunds({
-    userId: input.userId,
-    payoutId: payout.id,
-    amountCents: pricing.totalDebitCents,
-    currencyCode: currency
-  });
 
   return {
     ...payoutTracking(payout),

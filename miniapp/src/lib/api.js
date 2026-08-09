@@ -545,6 +545,34 @@ export function listTopUpOrders() {
   return apiRequest('/api/user/me/top-up-orders');
 }
 
+export function getPointsFundingConfig() {
+  return apiRequest('/api/user/me/points/funding/config');
+}
+
+export function listPointsFundingRequests() {
+  return apiRequest('/api/user/me/points/funding/requests');
+}
+
+export function createPointsFundingRequest(payload) {
+  return apiRequest('/api/user/me/points/funding/requests', {
+    method: 'POST',
+    headers: {
+      'Idempotency-Key': createIdempotencyKey('miniapp:points-funding:create')
+    },
+    body: payload
+  });
+}
+
+export function submitPointsFundingEvidence(requestId, payload) {
+  return apiRequest(`/api/user/me/points/funding/requests/${encodeURIComponent(requestId)}/evidence`, {
+    method: 'POST',
+    headers: {
+      'Idempotency-Key': createIdempotencyKey('miniapp:points-funding:evidence')
+    },
+    body: payload
+  });
+}
+
 export function createTopUpOrder(payload) {
   return apiRequest('/api/user/me/top-up-orders', {
     method: 'POST',
@@ -848,6 +876,91 @@ export function adjustUserPoints(userId, delta, reason) {
   return apiRequest(`/api/admin/users/${encodeURIComponent(userId)}/points`, {
     method: 'POST',
     body: { delta, reason }
+  });
+}
+
+export function getAdminFinanceOverview() {
+  return apiRequest('/api/admin/finance/overview');
+}
+
+export function listAdminFinanceTransactions(params = {}) {
+  return apiRequest(`/api/admin/finance/transactions${buildQuery(params)}`);
+}
+
+export function listAdminFinanceReconciliationAlerts(params = {}) {
+  return apiRequest(`/api/admin/finance/reconciliation-alerts${buildQuery(params)}`);
+}
+
+export function listAdminUnmatchedPayments(params = {}) {
+  return apiRequest(`/api/admin/payments/unmatched${buildQuery(params)}`);
+}
+
+export function getAdminUserFinanceProfile(userId) {
+  return apiRequest(`/api/admin/finance/users/${encodeURIComponent(userId)}`);
+}
+
+export function listAdminPointsFunding(params = {}) {
+  return apiRequest(`/api/admin/points-funding${buildQuery(params)}`);
+}
+
+export function getAdminPointsFundingRequest(requestId) {
+  return apiRequest(`/api/admin/points-funding/${encodeURIComponent(requestId)}`);
+}
+
+export function assignAdminPointsFundingRequest(requestId, assignedTo) {
+  return apiRequest(`/api/admin/points-funding/${encodeURIComponent(requestId)}/assign`, {
+    method: 'POST',
+    body: { assignedTo }
+  });
+}
+
+export function approveAdminPointsFundingRequest(requestId, adminNote = '') {
+  return apiRequest(`/api/admin/points-funding/${encodeURIComponent(requestId)}/approve`, {
+    method: 'POST',
+    headers: {
+      'Idempotency-Key': createIdempotencyKey('miniapp:admin-points-funding:approve')
+    },
+    body: { adminNote }
+  });
+}
+
+export function rejectAdminPointsFundingRequest(requestId, rejectionReason, adminNote = '') {
+  return apiRequest(`/api/admin/points-funding/${encodeURIComponent(requestId)}/reject`, {
+    method: 'POST',
+    body: { rejectionReason, adminNote }
+  });
+}
+
+export function requestAdminPointsFundingInfo(requestId, adminNote) {
+  return apiRequest(`/api/admin/points-funding/${encodeURIComponent(requestId)}/request-info`, {
+    method: 'POST',
+    body: { adminNote }
+  });
+}
+
+export function getAdminRiskOverview() {
+  return apiRequest('/api/admin/risk/overview');
+}
+
+export function listAdminRiskCases(params = {}) {
+  return apiRequest(`/api/admin/risk/cases${buildQuery(params)}`);
+}
+
+export function listAdminRiskSignals(params = {}) {
+  return apiRequest(`/api/admin/risk/signals${buildQuery(params)}`);
+}
+
+export function updateAdminRiskCaseStatus(caseId, payload) {
+  return apiRequest(`/api/admin/risk/cases/${encodeURIComponent(caseId)}/status`, {
+    method: 'POST',
+    body: payload
+  });
+}
+
+export function markAdminRiskCaseFalsePositive(caseId, reason) {
+  return apiRequest(`/api/admin/risk/cases/${encodeURIComponent(caseId)}/false-positive`, {
+    method: 'POST',
+    body: { reason }
   });
 }
 

@@ -291,6 +291,68 @@ function presentPaymentOpsIssue(issue) {
   };
 }
 
+function presentRiskCase(riskCase) {
+  return {
+    id: riskCase.id,
+    case_number: riskCase.caseNumber || riskCase.case_number,
+    user_id: riskCase.userId || riskCase.user_id || null,
+    domain: riskCase.domain,
+    risk_level: riskCase.riskLevel || riskCase.risk_level,
+    status: riskCase.status,
+    title: riskCase.title,
+    summary: riskCase.summary,
+    assigned_to: riskCase.assignedTo || riskCase.assigned_to || null,
+    signal_ids: riskCase.signalIds || [],
+    related_resources: riskCase.relatedResources || [],
+    resolution: riskCase.resolution || null,
+    resolution_reason: riskCase.resolutionReason || null,
+    resolved_by_actor_id: riskCase.resolvedByActorId || null,
+    resolved_at: riskCase.resolvedAt || null,
+    metadata: riskCase.metadata || {},
+    created_at: riskCase.createdAt || riskCase.created_at,
+    updated_at: riskCase.updatedAt || riskCase.updated_at
+  };
+}
+
+function presentRiskSignal(signal) {
+  return {
+    id: signal.id,
+    signal_type: signal.signalType,
+    domain: signal.domain,
+    severity: signal.severity,
+    source: signal.source,
+    user_id: signal.userId || null,
+    resource_type: signal.resourceType || null,
+    resource_id: signal.resourceId || null,
+    correlation_id: signal.correlationId,
+    reason: signal.reason,
+    metadata: signal.metadata || {},
+    created_at: signal.createdAt
+  };
+}
+
+function presentRiskProfile(profile) {
+  return {
+    user_id: profile.user_id,
+    account_state: {
+      state: profile.account_state.state,
+      risk_level: profile.account_state.riskLevel || profile.account_state.risk_level,
+      last_signal_at: profile.account_state.lastSignalAt || null,
+      updated_at: profile.account_state.updatedAt || null
+    },
+    active_restrictions: (profile.active_restrictions || []).map((restriction) => ({
+      id: restriction.id,
+      capability: restriction.capability,
+      status: restriction.status,
+      reason: restriction.reason,
+      expires_at: restriction.expiresAt || null,
+      created_at: restriction.createdAt
+    })),
+    recent_signals: (profile.recent_signals || []).map(presentRiskSignal),
+    cases: (profile.cases || []).map(presentRiskCase)
+  };
+}
+
 module.exports = {
   presentAdminInvoice,
   presentAdminUser,
@@ -298,7 +360,10 @@ module.exports = {
   presentInvoiceReminderConfiguration,
   presentInvoiceTemplate,
   presentPaymentOpsIssue,
+  presentRiskCase,
   presentRiskFlag,
+  presentRiskProfile,
+  presentRiskSignal,
   presentWebhookEvent,
   presentWebhookEventDetail,
   presentFundRelease,

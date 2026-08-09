@@ -29,6 +29,10 @@ function extractPayoutIdentifier(event) {
   );
 }
 
+function isTerminalInvoiceStatus(status) {
+  return [INVOICE_STATUS.PAID, INVOICE_STATUS.CANCELLED, INVOICE_STATUS.REFUNDED].includes(status);
+}
+
 async function handleInvoicePaid(event) {
   const paypalInvoiceId = extractInvoiceId(event);
   const invoice = paypalInvoiceId ? await invoiceRepository.findByPaypalInvoiceId(paypalInvoiceId) : null;
@@ -66,6 +70,10 @@ async function handleInvoiceCancelled(event) {
   const paypalInvoiceId = extractInvoiceId(event);
   const invoice = paypalInvoiceId ? await invoiceRepository.findByPaypalInvoiceId(paypalInvoiceId) : null;
   if (!invoice) {
+    return;
+  }
+
+  if ([INVOICE_STATUS.PAID, INVOICE_STATUS.REFUNDED].includes(invoice.status)) {
     return;
   }
 
@@ -122,6 +130,10 @@ async function handleInvoiceUpdated(event) {
   const paypalInvoiceId = extractInvoiceId(event);
   const invoice = paypalInvoiceId ? await invoiceRepository.findByPaypalInvoiceId(paypalInvoiceId) : null;
   if (!invoice) {
+    return;
+  }
+
+  if (isTerminalInvoiceStatus(invoice.status)) {
     return;
   }
 

@@ -5,6 +5,8 @@ const {
   addInvoiceNoteController,
   addPayoutNoteController,
   acknowledgePaymentOpsIssueController,
+  assignAdminFundingRequestController,
+  approveAdminFundingRequestController,
   approvePayoutController,
   cancelUnclaimedPayoutController,
   cancelTopUpOrderController,
@@ -21,6 +23,12 @@ const {
   deleteAdminFaqController,
   deleteAdminInvoiceTemplateController,
   deleteAdminTestimonialController,
+  getAdminFinanceOverviewController,
+  getAdminFundingRequestController,
+  getAdminUserFinanceProfileController,
+  getAdminUserRiskProfileController,
+  getRiskCaseController,
+  getRiskOverviewController,
   getPaymentProviderBalanceController,
   getPaymentProviderInvoiceFeaturesController,
   getPaymentProviderController,
@@ -29,9 +37,14 @@ const {
   ignoreWebhookEventController,
   getQueueOverviewController,
   getOperationalDiagnosticsController,
+  listAdminFundingRequestsController,
+  listAdminFinanceReconciliationAlertsController,
+  listAdminFinanceTransactionsController,
+  listAdminPaymentTransactionsController,
   listAdminInvoiceTemplatesController,
   listAdminInvoicesController,
   listAdminUsersController,
+  listRiskCasesController,
   listTopUpOrdersController,
   listDeadLetterJobsController,
   listPaymentOpsIssuesController,
@@ -42,16 +55,20 @@ const {
   listStripeConnectedAccountsController,
   reopenPaymentOpsIssueController,
   runPaymentReconciliationController,
+  rejectAdminFundingRequestController,
   rejectPayoutController,
   recoverDeadLetterJobController,
   reconcileAdminUserPointsController,
+  requestAdminFundingMoreInfoController,
   refreshAdminInvoiceController,
   refreshStripeConnectedAccountController,
   resolvePaymentOpsIssueController,
   releaseInvoiceFundsController,
+  markAdminFundingRequestUnderReviewController,
   markInvoiceReviewRequiredController,
   listAdminPayoutsController,
   listRiskFlagsController,
+  listRiskSignalsController,
   listWebhookEventsController,
   replayWebhookEventController,
   updateAdminConfigController,
@@ -65,7 +82,9 @@ const {
   unholdPayoutController,
   assignRiskFlagController,
   escalateRiskFlagController,
-  addRiskFlagNoteController
+  addRiskFlagNoteController,
+  updateRiskCaseStatusController,
+  markRiskCaseFalsePositiveController
 } = require('../controllers/adminController');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { requireAdminActor } = require('../middleware/requireAdminActor');
@@ -74,6 +93,18 @@ const { requireIdempotencyKey } = require('../middleware/requireIdempotencyKey')
 const router = express.Router();
 
 router.get('/users', requireAdminActor, asyncHandler(listAdminUsersController));
+router.get('/finance/overview', requireAdminActor, asyncHandler(getAdminFinanceOverviewController));
+router.get('/finance/transactions', requireAdminActor, asyncHandler(listAdminFinanceTransactionsController));
+router.get('/finance/reconciliation-alerts', requireAdminActor, asyncHandler(listAdminFinanceReconciliationAlertsController));
+router.get('/finance/users/:id', requireAdminActor, asyncHandler(getAdminUserFinanceProfileController));
+router.get('/payments/unmatched', requireAdminActor, asyncHandler(listAdminPaymentTransactionsController));
+router.get('/risk/overview', requireAdminActor, asyncHandler(getRiskOverviewController));
+router.get('/risk/cases', requireAdminActor, asyncHandler(listRiskCasesController));
+router.get('/risk/signals', requireAdminActor, asyncHandler(listRiskSignalsController));
+router.get('/risk/users/:id', requireAdminActor, asyncHandler(getAdminUserRiskProfileController));
+router.get('/risk/cases/:id', requireAdminActor, asyncHandler(getRiskCaseController));
+router.post('/risk/cases/:id/status', requireAdminActor, asyncHandler(updateRiskCaseStatusController));
+router.post('/risk/cases/:id/false-positive', requireAdminActor, asyncHandler(markRiskCaseFalsePositiveController));
 router.get(
   '/users/:id/points/reconciliation',
   requireAdminActor,
@@ -94,6 +125,13 @@ router.post(
 router.get('/top-up-orders', requireAdminActor, asyncHandler(listTopUpOrdersController));
 router.post('/top-up-orders/:id/complete', requireAdminActor, asyncHandler(completeTopUpOrderController));
 router.post('/top-up-orders/:id/cancel', requireAdminActor, asyncHandler(cancelTopUpOrderController));
+router.get('/points-funding', requireAdminActor, asyncHandler(listAdminFundingRequestsController));
+router.get('/points-funding/:id', requireAdminActor, asyncHandler(getAdminFundingRequestController));
+router.post('/points-funding/:id/assign', requireAdminActor, asyncHandler(assignAdminFundingRequestController));
+router.post('/points-funding/:id/under-review', requireAdminActor, asyncHandler(markAdminFundingRequestUnderReviewController));
+router.post('/points-funding/:id/approve', requireAdminActor, requireIdempotencyKey, asyncHandler(approveAdminFundingRequestController));
+router.post('/points-funding/:id/reject', requireAdminActor, asyncHandler(rejectAdminFundingRequestController));
+router.post('/points-funding/:id/request-info', requireAdminActor, asyncHandler(requestAdminFundingMoreInfoController));
 router.get('/invoice-reminders', requireAdminActor, asyncHandler(listInvoiceReminderConfigurationsController));
 router.put('/invoice-reminders/:id', requireAdminActor, asyncHandler(updateInvoiceReminderConfigurationController));
 router.post('/invoice-reminders/:id/suspend', requireAdminActor, asyncHandler(suspendInvoiceReminderConfigurationController));

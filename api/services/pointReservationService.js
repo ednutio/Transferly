@@ -86,7 +86,11 @@ async function reservePoints(input, client) {
   const availablePointsBefore = await pointLedgerService.getBalance(input.userId, client);
   const availablePointsAfter = availablePointsBefore - amount;
   if (availablePointsAfter < 0) {
-    throw new AppError(400, 'INSUFFICIENT_POINTS', 'Not enough points to reserve for this action.');
+    throw new AppError(400, 'INSUFFICIENT_POINTS', 'Not enough points to reserve for this action.', {
+      requiredPoints: amount,
+      availablePoints: availablePointsBefore,
+      shortfallPoints: amount - availablePointsBefore
+    });
   }
 
   const reservation = await pointReservationRepository.create(

@@ -6,12 +6,12 @@ const { serviceRepository } = require('../repositories/serviceRepository');
 const { userRepository } = require('../repositories/userRepository');
 const { auditLogService } = require('./auditLogService');
 const { pointLedgerService } = require('./pointLedgerService');
+const { pointPricingService } = require('./pointPricingService');
 const { pointReservationService } = require('./pointReservationService');
 const {
   AUDIT_ACTOR_TYPE,
   POINT_TRANSACTION_TYPE,
-  RECEIPT_STATUS,
-  RECEIPT_TYPE
+  RECEIPT_STATUS
 } = require('../utils/constants');
 const { AppError } = require('../utils/errors');
 const { SANDBOX_REQUIRED_MARKINGS } = require('../constants/serviceCatalogue');
@@ -138,12 +138,15 @@ async function generateReceipt(input) {
     }
 
     const platformConfig = await platformConfigRepository.get(client);
-    const costPoints =
-      input.type === RECEIPT_TYPE.EMAIL ? platformConfig.email_receipt_cost : platformConfig.bank_slip_cost;
+    const costPoints = pointPricingService.getServicePointCost(service);
 
     const availablePoints = await pointLedgerService.getBalance(input.userId, client);
     if (availablePoints < costPoints) {
-      throw new AppError(400, 'INSUFFICIENT_POINTS', 'Not enough points to generate this receipt.');
+      throw new AppError(400, 'INSUFFICIENT_POINTS', 'Not enough points to generate this receipt.', {
+        requiredPoints: costPoints,
+        availablePoints,
+        shortfallPoints: costPoints - availablePoints
+      });
     }
 
     const { details, fields, summaryText, title } = buildSandboxContent(user, input, service);
@@ -215,6 +218,7 @@ async function generateReceipt(input) {
         metadata: {
           type: input.type,
           costPoints,
+          defaultServicePointCharge: pointPricingService.getEconomySummary().default_service_point_charge,
           sandbox: true,
           serviceSlug: service.slug
         }

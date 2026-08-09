@@ -1,15 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   AlertCircle,
-  BadgeCheck,
   Banknote,
-  Bitcoin,
-  Building2,
   CheckCircle2,
   Clock3,
-  MessageCircle,
+  Copy,
   ShieldCheck,
   Sparkles,
   WalletCards
@@ -17,34 +14,15 @@ import {
 import toast from 'react-hot-toast';
 import { useAppContext } from '../context/AppContext';
 import { useTelegramMiniApp } from '../context/TelegramMiniAppContext';
-import { serviceCatalog } from '../lib/servicesCatalog';
-import { isServiceAvailable } from '../lib/serviceCatalogueContract';
 import MiniAppOperationStatus from './MiniAppOperationStatus';
 
-const fundingMethods = [
-  {
-    id: 'bank-transfer',
-    title: 'Bank Transfer (P2P)',
-    subtitle: 'Nigerian Naira Only',
-    description: 'Buy points from verified vendors via direct bank transfer. Best rates for NGN payments.',
-    metrics: ['5-30 min', 'P2P'],
-    icon: Building2,
-    vendorUrl: 'https://t.me/+DhQqLRVqOHpmMmQ0',
-    instructions: 'Create the order, send bank transfer proof to the Telegram vendor chat, then wait for points release confirmation.'
-  },
-  {
-    id: 'crypto-payment',
-    title: 'Crypto Payment',
-    subtitle: 'Automatic & Instant',
-    description: 'Pay with Bitcoin, USDT, Ethereum, 70+ cryptocurrencies. Points are credited instantly after confirmation.',
-    metrics: ['Instant', 'Secure'],
-    icon: Bitcoin,
-    vendorUrl: 'https://t.me/+DhQqLRVqOHpmMmQ0',
-    instructions: 'Confirm the wallet and amount with support, then share the transaction hash for instant release tracking.'
+function formatMinor(amountMinor, currency = 'NGN') {
+  const major = Number(amountMinor || 0) / 100;
+  if (currency === 'NGN') {
+    return `₦${major.toLocaleString('en-NG', { maximumFractionDigits: 0 })}`;
   }
-];
-
-const packOptions = [50, 100, 250, 500];
+  return `${currency} ${major.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 function statusLabel(status) {
   return String(status || 'pending').replace(/_/g, ' ');
@@ -53,30 +31,39 @@ function statusLabel(status) {
 function orderStatusMeta(status) {
   const key = String(status || 'pending').toLowerCase();
 
-  if (key === 'pending') {
+  if (key === 'payment_instructions') {
     return {
-      label: 'Payment pending',
-      body: 'Send proof to the vendor, then mark the order paid.',
+      label: 'Payment instructions',
+      body: 'Transfer exactly the displayed amount to the configured account, then submit evidence.',
       icon: Clock3,
       tone: 'warn'
     };
   }
 
-  if (key === 'awaiting_confirmation') {
+  if (key === 'payment_reported' || key === 'under_review') {
     return {
       label: 'Awaiting confirmation',
-      body: 'Support is reviewing the proof before releasing points.',
+      body: 'Finance is reviewing your payment evidence. Points are not credited yet.',
       icon: ShieldCheck,
       tone: 'info'
     };
   }
 
-  if (key === 'completed') {
+  if (key === 'points_credited' || key === 'completed') {
     return {
       label: 'Completed',
       body: 'Points were released to your wallet balance.',
       icon: CheckCircle2,
       tone: 'success'
+    };
+  }
+
+  if (key === 'needs_more_information') {
+    return {
+      label: 'More information needed',
+      body: 'Open this request and provide the extra payment details requested by support.',
+      icon: AlertCircle,
+      tone: 'warn'
     };
   }
 
@@ -105,20 +92,6 @@ function formatDate(value) {
   return new Date(value).toLocaleString();
 }
 
-function serviceOptions() {
-  return [
-    { slug: '', title: 'General balance', description: 'Flexible points for any receipt or support workflow.' },
-    ...serviceCatalog
-      .filter(isServiceAvailable)
-      .slice(0, 8)
-      .map((service) => ({
-        slug: service.slug,
-        title: service.title,
-        description: service.category
-      }))
-  ];
-}
-
 function PillStat({ label, value, tone = 'default' }) {
   const toneClass = tone === 'accent'
     ? 'bg-[color-mix(in_srgb,var(--tg-button-color)_14%,var(--tg-section-bg-color))]'
@@ -132,9 +105,7 @@ function PillStat({ label, value, tone = 'default' }) {
   );
 }
 
-function MethodCard({ method, active, onSelect }) {
-  const Icon = method.icon;
-
+function PackageCard({ pack, active, onSelect }) {
   return (
     <button
       type="button"
@@ -149,17 +120,19 @@ function MethodCard({ method, active, onSelect }) {
         <div className={`flex h-14 w-14 items-center justify-center rounded-[22px] ${
           active ? 'bg-white/[0.16]' : 'bg-[var(--tg-secondary-bg-color)] text-[var(--tg-button-color)]'
         }`}>
-          <Icon size={24} />
+          <Banknote size={24} />
         </div>
         {active ? <CheckCircle2 size={19} /> : <ArrowRight size={18} className="text-[var(--tg-hint-color)]" />}
       </div>
-      <h3 className="mt-4 text-lg font-black tracking-[-0.03em]">{method.title}</h3>
-      <p className={`mt-1 text-xs font-bold ${active ? 'text-white/[0.72]' : 'text-[var(--tg-hint-color)]'}`}>{method.subtitle}</p>
+      <h3 className="mt-4 text-lg font-black tracking-[-0.03em]">{pack.name}</h3>
+      <p className={`mt-1 text-xs font-bold ${active ? 'text-white/[0.72]' : 'text-[var(--tg-hint-color)]'}`}>
+        {formatMinor(pack.price_minor, pack.currency)} • {pack.currency}
+      </p>
       <p className={`mt-3 text-sm leading-6 ${active ? 'text-white/[0.78]' : 'text-[var(--tg-subtitle-text-color)]'}`}>
-        {method.description}
+        {Number(pack.points || 0).toLocaleString()} Transferly Points{pack.bonus_points ? ` + ${pack.bonus_points.toLocaleString()} bonus` : ''}.
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
-        {method.metrics.map((metric) => (
+        {['Manual review', 'Bank transfer'].map((metric) => (
           <span
             key={metric}
             className={`rounded-full px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.12em] ${
@@ -174,11 +147,9 @@ function MethodCard({ method, active, onSelect }) {
   );
 }
 
-function OrderRow({ order, onMarkPaid, markingPaid }) {
-  const isPending = order.status === 'pending';
-  const meta = orderStatusMeta(order.status);
+function FundingRequestRow({ request }) {
+  const meta = orderStatusMeta(request.status);
   const StatusIcon = meta.icon;
-  const vendorUrl = order.vendor_url || order.vendorUrl;
   const statusTone = meta.tone === 'danger'
     ? 'text-[var(--tg-destructive-text-color)]'
     : meta.tone === 'success'
@@ -189,50 +160,31 @@ function OrderRow({ order, onMarkPaid, markingPaid }) {
     <article className="rounded-[24px] bg-[var(--tg-secondary-bg-color)] p-4">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="truncate text-sm font-black text-[var(--tg-text-color)]">{order.order_id || order.id}</p>
+          <p className="truncate text-sm font-black text-[var(--tg-text-color)]">{request.public_reference || request.id}</p>
           <p className={`mt-1 inline-flex items-center gap-1.5 text-xs font-black capitalize ${statusTone}`}>
             <StatusIcon size={13} />
             {meta.label}
           </p>
         </div>
         <span className="rounded-full bg-[var(--tg-section-bg-color)] px-3 py-1 text-[10px] font-black uppercase tracking-[0.12em] text-[var(--tg-hint-color)]">
-          {order.amount_label || `${Number(order.points || 0).toLocaleString()} pts`}
+          {Number(request.requested_points || 0).toLocaleString()} pts
         </span>
       </div>
       <div className="mt-4 grid gap-2 text-xs font-bold text-[var(--tg-subtitle-text-color)] sm:grid-cols-2">
-        <span>{order.method_title || 'Funding method'}</span>
-        <span>{formatDate(order.created_at)}</span>
+        <span>{request.display_amount || formatMinor(request.expected_amount_minor, request.currency)}</span>
+        <span>{formatDate(request.created_at)}</span>
       </div>
       <p className="mt-3 text-xs font-bold leading-5 text-[var(--tg-subtitle-text-color)]">{meta.body}</p>
-      {isPending ? (
-        <div className="mt-4 grid gap-2 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => onMarkPaid(order)}
-            disabled={markingPaid}
-            className="flex w-full items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-section-bg-color)] px-4 py-3 text-sm font-black text-[var(--tg-text-color)] transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <BadgeCheck size={16} />
-            I have paid
-          </button>
-          {vendorUrl ? (
-            <a
-              href={vendorUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="flex w-full items-center justify-center gap-2 rounded-[18px] bg-[var(--tg-section-bg-color)] px-4 py-3 text-sm font-black text-[var(--tg-text-color)]"
-            >
-              <MessageCircle size={16} />
-              Vendor chat
-            </a>
-          ) : null}
-        </div>
+      {request.admin_note || request.rejection_reason ? (
+        <p className="mt-3 rounded-[16px] bg-[var(--tg-section-bg-color)] p-3 text-xs font-bold leading-5 text-[var(--tg-subtitle-text-color)]">
+          {request.rejection_reason || request.admin_note}
+        </p>
       ) : null}
     </article>
   );
 }
 
-function WalletReadiness({ authenticated, activePoints, selectedMethod, selectedService }) {
+function WalletReadiness({ authenticated, selectedPackage, paymentDestination }) {
   const items = [
     {
       label: 'Telegram session',
@@ -240,18 +192,18 @@ function WalletReadiness({ authenticated, activePoints, selectedMethod, selected
       complete: authenticated
     },
     {
-      label: 'Point amount',
-      detail: activePoints >= 5 ? `${Number(activePoints).toLocaleString()} pts selected` : 'Choose at least 5 points',
-      complete: activePoints >= 5
+      label: 'Points package',
+      detail: selectedPackage ? `${Number(selectedPackage.points || 0).toLocaleString()} pts selected` : 'Choose a package',
+      complete: Boolean(selectedPackage)
     },
     {
-      label: 'Funding method',
-      detail: selectedMethod?.title || 'Choose a method',
-      complete: Boolean(selectedMethod?.id)
+      label: 'Payment destination',
+      detail: paymentDestination?.provider || 'Loaded from Transferly API',
+      complete: Boolean(paymentDestination?.id)
     },
     {
-      label: 'Service intent',
-      detail: selectedService?.title || 'General balance',
+      label: 'Admin verification',
+      detail: 'Points credit after approval only',
       complete: true
     }
   ];
@@ -285,42 +237,36 @@ function WalletReadiness({ authenticated, activePoints, selectedMethod, selected
 export default function MiniAppPointsWallet() {
   const {
     config,
-    createTopUpOrder,
+    createPointsFundingRequest,
     profile,
-    topUpOrders,
-    updateTopUpOrderStatus,
+    pointsFundingConfig,
+    pointsFundingRequests,
     user
   } = useAppContext();
   const {
     configureMainButton,
     impact,
-    notify,
-    showConfirm
+    notify
   } = useTelegramMiniApp();
-  const services = useMemo(serviceOptions, []);
-  const [selectedMethodId, setSelectedMethodId] = useState(fundingMethods[0].id);
-  const [selectedPoints, setSelectedPoints] = useState(100);
-  const [customPoints, setCustomPoints] = useState('');
-  const [serviceIntent, setServiceIntent] = useState('');
+  const packages = pointsFundingConfig?.packages || [];
+  const paymentDestination = pointsFundingConfig?.payment_destination || null;
+  const [selectedPackageId, setSelectedPackageId] = useState('');
   const [creating, setCreating] = useState(false);
-  const [markingPaid, setMarkingPaid] = useState(false);
   const [operationState, setOperationState] = useState({ status: 'idle' });
 
-  const selectedMethod = fundingMethods.find((method) => method.id === selectedMethodId) || fundingMethods[0];
-  const selectedService = services.find((service) => service.slug === serviceIntent) || services[0];
-  const activePoints = customPoints ? Number(customPoints) : Number(selectedPoints);
+  const selectedPackage = packages.find((pack) => pack.id === selectedPackageId) || packages[0] || null;
+  const pointsValueNote = pointsFundingConfig?.economy?.value_note || selectedPackage?.points_value_note || '1 Transferly Point = ₦1';
   const authenticated = Boolean(user?.id);
-  const pendingOrders = topUpOrders.filter((order) => order.status === 'pending');
-  const awaitingOrders = topUpOrders.filter((order) => order.status === 'awaiting_confirmation');
-  const completedOrders = topUpOrders.filter((order) => order.status === 'completed');
-  const latestOrders = topUpOrders.slice(0, 3);
-  const amountLabel = `${Number(activePoints || 0).toLocaleString()} pts`;
+  const pendingRequests = pointsFundingRequests.filter((request) => ['PAYMENT_INSTRUCTIONS', 'PAYMENT_REPORTED', 'UNDER_REVIEW', 'NEEDS_MORE_INFORMATION'].includes(request.status));
+  const awaitingRequests = pointsFundingRequests.filter((request) => ['PAYMENT_REPORTED', 'UNDER_REVIEW'].includes(request.status));
+  const completedRequests = pointsFundingRequests.filter((request) => request.status === 'POINTS_CREDITED');
+  const latestRequests = pointsFundingRequests.slice(0, 4);
+  const amountLabel = selectedPackage ? formatMinor(selectedPackage.price_minor, selectedPackage.currency) : 'Select package';
 
-  const canCreate = authenticated && !creating && activePoints >= 5;
+  const canCreate = authenticated && !creating && Boolean(selectedPackage?.id) && Boolean(paymentDestination?.id);
 
-  const selectPoints = (points) => {
-    setSelectedPoints(points);
-    setCustomPoints('');
+  const selectPackage = (packageId) => {
+    setSelectedPackageId(packageId);
     setOperationState({ status: 'idle' });
     impact('light');
   };
@@ -341,13 +287,13 @@ export default function MiniAppPointsWallet() {
       return;
     }
 
-    if (!activePoints || activePoints < 5) {
+    if (!selectedPackage?.id) {
       setOperationState({
         status: 'error',
-        title: 'Choose more points',
-        description: 'Point orders require at least 5 points.'
+        title: 'Choose a package',
+        description: 'Select an available Transferly Points package.'
       });
-      toast.error('Choose at least 5 points');
+      toast.error('Choose a points package');
       impact('light');
       return;
     }
@@ -355,117 +301,77 @@ export default function MiniAppPointsWallet() {
     setCreating(true);
     setOperationState({
       status: 'loading',
-      title: 'Creating point order',
-      description: `Preparing ${amountLabel} through ${selectedMethod.title}.`
+      title: 'Creating funding request',
+      description: `Preparing payment instructions for ${selectedPackage.name}.`
     });
     impact('medium');
 
     try {
-      const result = await createTopUpOrder({
-        points: activePoints,
-        amountLabel,
-        methodId: selectedMethod.id,
-        methodTitle: selectedMethod.title,
-        serviceIntent,
-        instructions: selectedMethod.instructions,
-        vendorUrl: selectedMethod.vendorUrl,
-        notes: selectedService?.title ? `Mini App wallet order for ${selectedService.title}` : 'Mini App wallet order'
+      const result = await createPointsFundingRequest({
+        packageId: selectedPackage.id,
+        userNote: `Mini App funding request for ${selectedPackage.name}`
       });
 
       if (!result.success) {
         setOperationState({
           status: 'retry',
-          title: 'Order was not created',
+          title: 'Funding request was not created',
           description: result.message || 'Try again when the Telegram session is active.'
         });
-        toast.error(result.message || 'Unable to create order');
+        toast.error(result.message || 'Unable to create funding request');
         notify('error');
         return;
       }
 
       setOperationState({
         status: 'success',
-        title: 'Point order created',
-        description: 'Send the payment proof, then mark the order paid from the timeline.'
+        title: 'Payment instructions ready',
+        description: `${result.fundingRequest?.public_reference || 'Your reference'} is ready. Transfer exactly ${amountLabel} and submit evidence after payment.`
       });
-      toast.success('Point order created');
+      toast.success('Funding request created');
       notify('success');
     } catch (_error) {
       setOperationState({
         status: 'retry',
-        title: 'Order was not created',
+        title: 'Funding request was not created',
         description: 'Check your connection and try again.'
       });
-      toast.error('Unable to create order');
+      toast.error('Unable to create funding request');
       notify('error');
     } finally {
       setCreating(false);
     }
   }, [
-    activePoints,
     amountLabel,
     authenticated,
-    createTopUpOrder,
+    createPointsFundingRequest,
     creating,
     impact,
     notify,
-    selectedMethod.id,
-    selectedMethod.instructions,
-    selectedMethod.title,
-    selectedMethod.vendorUrl,
-    selectedService?.title,
-    serviceIntent
+    selectedPackage?.id,
+    selectedPackage?.name
   ]);
-
-  const markPaid = async (order) => {
-    if (!order?.order_id || markingPaid) {
-      return;
-    }
-
-    const confirmed = await showConfirm?.('Mark this order as paid and notify support?');
-    if (confirmed === false) {
-      return;
-    }
-
-    setMarkingPaid(true);
-    setOperationState({
-      status: 'loading',
-      title: 'Updating order status',
-      description: `${order.order_id} is being moved to support confirmation.`
-    });
-    impact('medium');
-
-    const result = await updateTopUpOrderStatus(order.order_id, 'awaiting_confirmation');
-    setMarkingPaid(false);
-
-    if (!result.success) {
-      setOperationState({
-        status: 'retry',
-        title: 'Order status was not updated',
-        description: result.message || 'Try again or send the proof through support chat.'
-      });
-      toast.error(result.message || 'Unable to update order');
-      notify('error');
-      return;
-    }
-
-    setOperationState({
-      status: 'success',
-      title: 'Order sent for confirmation',
-      description: 'Support will review the payment proof before releasing points.'
-    });
-    toast.success('Order marked as awaiting confirmation');
-    notify('success');
-  };
 
   useEffect(() => {
     return configureMainButton?.({
-      text: creating ? 'Creating Order' : 'Create Point Order',
+      text: creating ? 'Creating Request' : 'Buy Points',
       enabled: canCreate,
       loading: creating,
       onClick: createOrder
     });
   }, [canCreate, configureMainButton, createOrder, creating]);
+
+  const copyText = async (value, label) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(String(value));
+      toast.success(`${label} copied`);
+      notify('success');
+    } catch (_error) {
+      toast.error(`Unable to copy ${label.toLowerCase()}`);
+      notify('error');
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -486,9 +392,9 @@ export default function MiniAppPointsWallet() {
           </div>
 
           <div className="relative mt-5 grid gap-2 sm:grid-cols-3">
-            <PillStat label="Pending" value={pendingOrders.length.toLocaleString()} tone="accent" />
-            <PillStat label="Awaiting" value={awaitingOrders.length.toLocaleString()} />
-            <PillStat label="Completed" value={completedOrders.length.toLocaleString()} />
+            <PillStat label="Pending Funding" value={pendingRequests.length.toLocaleString()} tone="accent" />
+            <PillStat label="Awaiting Review" value={awaitingRequests.length.toLocaleString()} />
+            <PillStat label="Credited" value={completedRequests.length.toLocaleString()} />
           </div>
         </div>
       </section>
@@ -502,78 +408,33 @@ export default function MiniAppPointsWallet() {
             <p className="text-xs font-black uppercase tracking-[0.18em] text-[var(--tg-hint-color)]">Buy Points</p>
             <h3 className="mt-2 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">{amountLabel}</h3>
             <p className="mt-2 text-sm leading-7 text-[var(--tg-subtitle-text-color)]">
-              Pick a point pack, choose a funding method, then use the Telegram button to create the point order.
+              Select a backend-configured package. {pointsValueNote}. Transferly will generate a unique payment reference and bank-transfer instructions.
             </p>
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {packOptions.map((points) => (
-            <button
-              key={points}
-              type="button"
-              onClick={() => selectPoints(points)}
-              className={`h-20 rounded-[20px] text-left transition active:scale-[0.99] ${
-                !customPoints && activePoints === points
-                  ? 'bg-[var(--tg-button-color)] text-[var(--tg-button-text-color)]'
-                  : 'bg-[var(--tg-secondary-bg-color)] text-[var(--tg-text-color)]'
-              }`}
-            >
-              <span className="block px-4 text-[10px] font-black uppercase tracking-[0.13em] text-current opacity-70">Pack</span>
-              <span className="mt-1 block px-4 text-2xl font-black tracking-[-0.04em]">{points.toLocaleString()}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-          <label className="block">
-            <span className="text-[11px] font-black uppercase tracking-[0.16em] text-[var(--tg-hint-color)]">Custom points</span>
-            <input
-              type="number"
-              min="5"
-              value={customPoints}
-              onChange={(event) => setCustomPoints(event.target.value)}
-              placeholder="Enter amount"
-              className="mt-2 w-full rounded-[18px] border border-black/5 bg-[var(--tg-secondary-bg-color)] px-4 py-3 text-sm font-bold text-[var(--tg-text-color)] outline-none transition placeholder:text-[var(--tg-hint-color)] focus:border-[var(--tg-button-color)]"
-            />
-          </label>
-          <label className="block">
-            <span className="text-[11px] font-black uppercase tracking-[0.16em] text-[var(--tg-hint-color)]">Service intent</span>
-            <select
-              value={serviceIntent}
-              onChange={(event) => {
-                setServiceIntent(event.target.value);
-                impact('light');
-              }}
-              className="mt-2 w-full rounded-[18px] border border-black/5 bg-[var(--tg-secondary-bg-color)] px-4 py-3 text-sm font-bold text-[var(--tg-text-color)] outline-none transition focus:border-[var(--tg-button-color)]"
-            >
-              {services.map((service) => (
-                <option key={service.slug || 'general'} value={service.slug}>{service.title}</option>
-              ))}
-            </select>
-          </label>
+        <div className="mt-5 grid gap-3 lg:grid-cols-3">
+          {packages.length ? (
+            packages.map((pack) => (
+              <PackageCard
+                key={pack.id}
+                pack={pack}
+                active={selectedPackage?.id === pack.id}
+                onSelect={() => selectPackage(pack.id)}
+              />
+            ))
+          ) : (
+            <div className="rounded-[24px] bg-[var(--tg-secondary-bg-color)] p-5 text-sm font-bold text-[var(--tg-subtitle-text-color)] lg:col-span-3">
+              Points packages are not available yet. Please try again after Transferly syncs configuration.
+            </div>
+          )}
         </div>
       </section>
 
-      <div className="grid gap-3 lg:grid-cols-2">
-        {fundingMethods.map((method) => (
-          <MethodCard
-            key={method.id}
-            method={method}
-            active={method.id === selectedMethodId}
-            onSelect={() => {
-              setSelectedMethodId(method.id);
-              impact('light');
-            }}
-          />
-        ))}
-      </div>
-
       <WalletReadiness
         authenticated={authenticated}
-        activePoints={activePoints}
-        selectedMethod={selectedMethod}
-        selectedService={selectedService}
+        selectedPackage={selectedPackage}
+        paymentDestination={paymentDestination}
       />
 
       <MiniAppOperationStatus
@@ -588,11 +449,45 @@ export default function MiniAppPointsWallet() {
         <div className="flex items-start justify-between gap-4">
           <div>
             <p className="text-xs font-black uppercase tracking-[0.18em] text-[var(--tg-hint-color)]">Funding handoff</p>
-            <h3 className="mt-2 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">{selectedMethod.title}</h3>
-            <p className="mt-2 text-sm leading-7 text-[var(--tg-subtitle-text-color)]">{selectedMethod.instructions}</p>
+            <h3 className="mt-2 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">Confirm Points Purchase</h3>
+            <p className="mt-2 text-sm leading-7 text-[var(--tg-subtitle-text-color)]">
+              Pay only to the server-controlled destination below. Points are credited only after admin verification and ledger success.
+            </p>
           </div>
           <ShieldCheck className="shrink-0 text-[var(--tg-button-color)]" size={26} />
         </div>
+
+        <div className="mt-5 rounded-[24px] bg-[var(--tg-secondary-bg-color)] p-4">
+          <p className="text-[11px] font-black uppercase tracking-[0.16em] text-[var(--tg-hint-color)]">Pay to</p>
+          <div className="mt-3 grid gap-3 text-sm font-bold text-[var(--tg-subtitle-text-color)] sm:grid-cols-2">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.13em] text-[var(--tg-hint-color)]">Account Name</p>
+              <p className="mt-1 text-[var(--tg-text-color)]">{paymentDestination?.account_name || 'Not configured'}</p>
+            </div>
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.13em] text-[var(--tg-hint-color)]">Bank</p>
+              <p className="mt-1 text-[var(--tg-text-color)]">{paymentDestination?.provider || 'Not configured'}</p>
+            </div>
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.13em] text-[var(--tg-hint-color)]">Account Number</p>
+              <button type="button" onClick={() => copyText(paymentDestination?.account_number, 'Account number')} className="mt-1 inline-flex items-center gap-2 text-left font-black text-[var(--tg-text-color)]">
+                {paymentDestination?.account_number || 'Not configured'} <Copy size={14} />
+              </button>
+            </div>
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.13em] text-[var(--tg-hint-color)]">Amount</p>
+              <p className="mt-1 text-[var(--tg-text-color)]">{amountLabel}</p>
+            </div>
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[0.13em] text-[var(--tg-hint-color)]">Point Value</p>
+              <p className="mt-1 text-[var(--tg-text-color)]">{pointsValueNote}</p>
+            </div>
+          </div>
+          <p className="mt-4 rounded-[18px] bg-[var(--tg-section-bg-color)] p-3 text-xs font-bold leading-5 text-[var(--tg-subtitle-text-color)]">
+            A unique payment reference is generated after you create the funding request. Include it in your bank narration where possible.
+          </p>
+        </div>
+
         <div className="mt-5 grid gap-3 sm:grid-cols-2">
           <button
             type="button"
@@ -600,18 +495,18 @@ export default function MiniAppPointsWallet() {
             disabled={!canCreate}
             className="flex items-center justify-center gap-2 rounded-[20px] bg-[var(--tg-button-color)] px-5 py-3 text-sm font-black text-[var(--tg-button-text-color)] shadow-sm transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {creating ? 'Creating order' : 'Create point order'}
+            {creating ? 'Creating request' : 'Create funding request'}
             <Sparkles size={16} />
           </button>
-          <a
-            href={selectedMethod.vendorUrl}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={() => copyText(paymentDestination?.account_number, 'Account number')}
+            disabled={!paymentDestination?.account_number}
             className="flex items-center justify-center gap-2 rounded-[20px] bg-[var(--tg-secondary-bg-color)] px-5 py-3 text-sm font-black text-[var(--tg-text-color)] shadow-sm"
           >
-            <MessageCircle size={16} />
-            Open vendor chat
-          </a>
+            <Copy size={16} />
+            Copy account
+          </button>
         </div>
         {!authenticated ? (
           <p className="mt-4 rounded-[18px] bg-[color-mix(in_srgb,var(--tg-destructive-text-color)_10%,var(--tg-secondary-bg-color))] p-3 text-xs font-bold leading-5 text-[var(--tg-destructive-text-color)]">
@@ -624,22 +519,22 @@ export default function MiniAppPointsWallet() {
         <div className="flex items-center justify-between gap-3">
           <div>
             <p className="text-xs font-black uppercase tracking-[0.18em] text-[var(--tg-hint-color)]">Recent funding</p>
-            <h3 className="mt-2 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">Order timeline</h3>
+            <h3 className="mt-2 text-2xl font-black tracking-[-0.04em] text-[var(--tg-text-color)]">Funding history</h3>
           </div>
           <Clock3 size={24} className="text-[var(--tg-button-color)]" />
         </div>
 
         <div className="mt-5 space-y-3">
-          {latestOrders.length ? (
-            latestOrders.map((order) => (
-              <OrderRow key={order.order_id || order.id} order={order} onMarkPaid={markPaid} markingPaid={markingPaid} />
+          {latestRequests.length ? (
+            latestRequests.map((request) => (
+              <FundingRequestRow key={request.id} request={request} />
             ))
           ) : (
             <div className="rounded-[24px] bg-[var(--tg-secondary-bg-color)] p-5 text-center">
               <CheckCircle2 className="mx-auto text-[var(--tg-button-color)]" size={28} />
-              <p className="mt-3 text-sm font-black text-[var(--tg-text-color)]">No funding orders yet</p>
+              <p className="mt-3 text-sm font-black text-[var(--tg-text-color)]">No funding requests yet</p>
               <p className="mt-1 text-xs font-bold leading-5 text-[var(--tg-hint-color)]">
-                Your next point order will appear here with status and support context.
+                Your next points funding request will appear here with verification status.
               </p>
             </div>
           )}
@@ -647,11 +542,7 @@ export default function MiniAppPointsWallet() {
 
         <div className="mt-5 grid gap-3 sm:grid-cols-2">
           <Link to="/miniapp/orders" className="flex items-center justify-center gap-2 rounded-[20px] bg-[var(--tg-secondary-bg-color)] px-5 py-3 text-sm font-black text-[var(--tg-text-color)] shadow-sm">
-            Full order history
-            <ArrowRight size={16} />
-          </Link>
-          <Link to="/buy-point" className="flex items-center justify-center gap-2 rounded-[20px] bg-[var(--tg-secondary-bg-color)] px-5 py-3 text-sm font-black text-[var(--tg-text-color)] shadow-sm">
-            Advanced web checkout
+            Service orders
             <ArrowRight size={16} />
           </Link>
         </div>
@@ -661,7 +552,7 @@ export default function MiniAppPointsWallet() {
         <div className="grid gap-3 sm:grid-cols-3">
           <PillStat label="Wallet record cost" value={`${Number(config?.bank_slip_cost || 10).toLocaleString()} pts`} tone="accent" />
           <PillStat label="Notification cost" value={`${Number(config?.email_receipt_cost || 5).toLocaleString()} pts`} />
-          <PillStat label="Intent" value={selectedService?.title || 'General'} />
+          <PillStat label="Funding method" value="Manual bank transfer" />
         </div>
       </section>
     </div>

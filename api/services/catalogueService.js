@@ -8,6 +8,7 @@ const { serviceRepository } = require('../repositories/serviceRepository');
 const { serviceTemplateRepository } = require('../repositories/serviceTemplateRepository');
 const { AppError } = require('../utils/errors');
 const { hasPermission, roleRank, ROLE_VALUES } = require('../utils/roles');
+const { pointPricingService } = require('./pointPricingService');
 
 const SANDBOX_WARNING = `Sandbox and training outputs must keep these permanent markings: ${SANDBOX_REQUIRED_MARKINGS.join(', ')}.`;
 
@@ -58,6 +59,7 @@ function isServiceAvailableToActor(service, auth, options = {}) {
 
 function toServicePayload(service) {
   const warnings = getServiceWarnings(service);
+  const pointCost = pointPricingService.getServicePointCost(service);
 
   return {
     id: service.id,
@@ -66,7 +68,10 @@ function toServicePayload(service) {
     title: service.title,
     category: service.category,
     description: service.description,
-    point_price: service.pointPrice,
+    point_price: pointCost,
+    configured_point_price: service.pointPrice,
+    default_service_point_charge: config.DEFAULT_SERVICE_POINT_CHARGE,
+    points_value_note: config.POINTS_ECONOMY.valueNote,
     badge: service.badge,
     status: service.status,
     availability: {
@@ -115,7 +120,8 @@ async function listServices(input = {}) {
   return {
     services: services
       .filter((service) => isServiceAvailableToActor(service, input.auth))
-      .map(toServicePayload)
+      .map(toServicePayload),
+    economy: pointPricingService.getEconomySummary()
   };
 }
 
@@ -135,7 +141,8 @@ async function getServiceBySlug(slug, input = {}) {
 
   return {
     service: toServicePayload(service),
-    templates: templates.map(toTemplatePayload)
+    templates: templates.map(toTemplatePayload),
+    economy: pointPricingService.getEconomySummary()
   };
 }
 

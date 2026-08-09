@@ -79,11 +79,10 @@ async function authenticateRequestAsync(request, _response, next) {
         replayStore: getBotApiReplayStore()
       });
     }
-    const userId = config.USER_API_TOKEN_MAP[token] || null;
     request.auth = {
       role: 'ADMIN',
       actorId: config.DEFAULT_ADMIN_ACTOR_ID,
-      userId,
+      userId: null,
       method: 'admin_api_token',
       serviceSignature
     };
@@ -179,6 +178,7 @@ function isAuthenticatedUser(request) {
   const role = String(request.auth?.role || '').trim().toUpperCase();
   return Boolean(
     request.auth?.userId &&
+    request.auth?.method !== 'admin_api_token' &&
     ROLE_VALUES.includes(role)
   );
 }

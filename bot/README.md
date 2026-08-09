@@ -9,6 +9,7 @@ The Telegram bot is a focused entry point for Transferly. It should not duplicat
 - Keep navigation simple: Account, Notifications, Settings, and Help.
 - Recover safely from expired or stale inline buttons with fresh navigation.
 - Route full dashboard, services, payments, wallet, settings, and advanced workflows to the Mini App.
+- Keep points funding lightweight in chat: the bot may notify users and link to the Mini App, but bank-transfer evidence submission and admin approval stay in authenticated Mini App/API surfaces.
 
 ## Visible Commands
 

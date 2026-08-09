@@ -32,6 +32,58 @@ const adminReconcileUserPointsSchema = z.object({
   reason: z.string().trim().min(3).max(1000)
 });
 
+const adminFundingRequestParamsSchema = z.object({
+  id: z.string().trim().min(1).max(120)
+});
+
+const listAdminFundingRequestsQuerySchema = z.object({
+  status: z.enum([
+    'DRAFT', 'PAYMENT_INSTRUCTIONS', 'PAYMENT_REPORTED', 'UNDER_REVIEW', 'APPROVED',
+    'POINTS_CREDITED', 'REJECTED', 'NEEDS_MORE_INFORMATION', 'CANCELLED', 'MANUAL_REVIEW'
+  ]).optional(),
+  userId: z.string().trim().min(1).optional(),
+  query: z.string().trim().max(120).optional(),
+  limit: z.coerce.number().int().positive().max(250).default(100)
+});
+
+const adminFundingApprovalSchema = z.object({
+  adminNote: z.string().trim().max(1000).optional().default('')
+}).strict();
+
+const adminFundingRejectSchema = z.object({
+  rejectionReason: z.string().trim().min(3).max(1000),
+  adminNote: z.string().trim().max(1000).optional().default('')
+}).strict();
+
+const adminFundingInfoRequestSchema = z.object({
+  adminNote: z.string().trim().min(3).max(1000)
+}).strict();
+
+const adminFundingAssignSchema = z.object({
+  assignedTo: z.string().trim().min(1).max(255)
+}).strict();
+
+const adminFinanceTransactionsQuerySchema = z.object({
+  userId: z.string().trim().min(1).optional(),
+  type: z.string().trim().min(1).max(80).optional(),
+  reference: z.string().trim().min(1).max(160).optional(),
+  direction: z.enum(['CREDIT', 'DEBIT']).optional(),
+  limit: z.coerce.number().int().positive().max(250).default(100)
+});
+
+const adminFinanceAlertsQuerySchema = z.object({
+  status: z.enum(['OPEN', 'INVESTIGATING', 'RESOLVED', 'IGNORED_WITH_REASON']).optional(),
+  userId: z.string().trim().min(1).optional(),
+  limit: z.coerce.number().int().positive().max(250).default(100)
+});
+
+const adminPaymentTransactionsQuerySchema = z.object({
+  provider: z.string().trim().min(1).max(80).optional(),
+  matchStatus: z.string().trim().min(1).max(80).optional(),
+  query: z.string().trim().min(1).max(160).optional(),
+  limit: z.coerce.number().int().positive().max(250).default(100)
+});
+
 const listAdminPayoutsQuerySchema = z.object({
   status: z.string().trim().min(1).optional(),
   riskDecision: z.string().trim().min(1).optional(),
@@ -132,7 +184,8 @@ const reconciliationTimelineQuerySchema = z.object({
 const reconciliationMismatchQuerySchema = z.object({
   invoiceLimit: z.coerce.number().int().positive().max(200).default(50),
   payoutLimit: z.coerce.number().int().positive().max(200).default(50),
-  webhookLimit: z.coerce.number().int().positive().max(200).default(100)
+  webhookLimit: z.coerce.number().int().positive().max(200).default(100),
+  pointsLimit: z.coerce.number().int().positive().max(500).default(200)
 });
 
 const listPaymentOpsIssuesQuerySchema = z.object({
@@ -320,8 +373,42 @@ const riskFlagNoteSchema = z.object({
   note: z.string().trim().min(1).max(1000)
 });
 
+const listRiskCasesQuerySchema = z.object({
+  status: z.enum(['OPEN', 'INVESTIGATING', 'WAITING_FOR_INFORMATION', 'RESOLVED', 'FALSE_POSITIVE', 'ESCALATED']).optional(),
+  userId: z.string().trim().min(1).optional(),
+  domain: z.enum(['PAYMENT_RISK', 'ACCOUNT_RISK', 'SERVICE_RISK', 'VELOCITY_RISK', 'ADMIN_RISK']).optional(),
+  riskLevel: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
+  limit: z.coerce.number().int().positive().max(250).default(100)
+}).strict();
+
+const listRiskSignalsQuerySchema = z.object({
+  userId: z.string().trim().min(1).optional(),
+  domain: z.enum(['PAYMENT_RISK', 'ACCOUNT_RISK', 'SERVICE_RISK', 'VELOCITY_RISK', 'ADMIN_RISK']).optional(),
+  severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
+  limit: z.coerce.number().int().positive().max(250).default(100)
+}).strict();
+
+const riskCaseParamsSchema = z.object({
+  id: z.string().trim().min(1).max(120)
+});
+
+const riskCaseStatusUpdateSchema = z.object({
+  status: z.enum(['OPEN', 'INVESTIGATING', 'WAITING_FOR_INFORMATION', 'RESOLVED', 'ESCALATED']),
+  assignedTo: z.string().trim().min(1).max(255).optional(),
+  reason: z.string().trim().min(3).max(1000).optional()
+}).strict();
+
+const riskCaseFalsePositiveSchema = z.object({
+  reason: z.string().trim().min(3).max(1000)
+}).strict();
+
 module.exports = {
   adminAdjustUserPointsSchema,
+  adminFundingApprovalSchema,
+  adminFundingAssignSchema,
+  adminFundingInfoRequestSchema,
+  adminFundingRejectSchema,
+  adminFundingRequestParamsSchema,
   adminReconcileUserPointsSchema,
   adminConfigUpdateSchema,
   adminFaqCreateSchema,
@@ -338,7 +425,11 @@ module.exports = {
   adminTestimonialUpdateSchema,
   adminUserIdParamsSchema,
   faqContentSchema,
+  adminFinanceAlertsQuerySchema,
+  adminFinanceTransactionsQuerySchema,
+  adminPaymentTransactionsQuerySchema,
   listInvoiceReminderConfigurationsQuerySchema,
+  listAdminFundingRequestsQuerySchema,
   listPaymentOpsIssuesQuerySchema,
   listTopUpOrdersQuerySchema,
   paymentOpsIssueActionSchema,
@@ -366,5 +457,10 @@ module.exports = {
   payoutHoldSchema,
   riskFlagAssignSchema,
   riskFlagEscalateSchema,
-  riskFlagNoteSchema
+  riskFlagNoteSchema,
+  listRiskCasesQuerySchema,
+  listRiskSignalsQuerySchema,
+  riskCaseParamsSchema,
+  riskCaseStatusUpdateSchema,
+  riskCaseFalsePositiveSchema
 };

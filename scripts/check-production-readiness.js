@@ -188,7 +188,9 @@ if (process.env.NODE_ENV === 'production') {
     'FRONTEND_URL',
     'REDIS_URL',
     'JWT_SECRET',
+    'ADMIN_API_TOKEN',
     'BOT_API_HMAC_SECRET',
+    'TELEGRAM_WEBHOOK_SECRET',
     'PAYPAL_CLIENT_ID',
     'PAYPAL_CLIENT_SECRET',
     'PAYPAL_WEBHOOK_ID',
@@ -200,9 +202,27 @@ if (process.env.NODE_ENV === 'production') {
   });
 
   addCheck(
+    'production bot API HMAC is required',
+    process.env.BOT_API_HMAC_REQUIRED === 'true',
+    'Set BOT_API_HMAC_REQUIRED=true so bot/admin service requests require HMAC signatures.'
+  );
+
+  addCheck(
     'production bot API HMAC replay store uses Redis',
     (process.env.BOT_API_HMAC_REPLAY_STORE || 'redis') === 'redis',
     'Set BOT_API_HMAC_REPLAY_STORE=redis so bot-to-API request signatures cannot be replayed across API instances.'
+  );
+
+  addCheck(
+    'production inline queue mode disabled',
+    process.env.INLINE_QUEUE_MODE !== 'true',
+    'INLINE_QUEUE_MODE must not be enabled for production workers.'
+  );
+
+  addCheck(
+    'production PayPal environment',
+    process.env.PAYPAL_ENVIRONMENT === 'production',
+    'Set PAYPAL_ENVIRONMENT=production before real-money usage.'
   );
 
   addCheck(

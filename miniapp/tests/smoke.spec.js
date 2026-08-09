@@ -513,8 +513,11 @@ async function mockTransferlyApi(page, options = {}) {
           platform_name: 'Transferly',
           brand_color: '#2aabee',
           bank_slip_cost: 10,
-          email_receipt_cost: 5
+          email_receipt_cost: 5,
+          default_service_point_charge: 250,
+          points_value_note: '1 Transferly Point = ₦1'
         },
+        economy: { points_to_naira_rate: 1, default_service_point_charge: 250, value_note: '1 Transferly Point = ₦1' },
         faqs: [],
         testimonials: []
       });
@@ -528,7 +531,8 @@ async function mockTransferlyApi(page, options = {}) {
         points: { balance: 5000 },
         referrals: {},
         receipts: [receiptRecord],
-        topUpOrders: []
+        topUpOrders: [],
+        pointsFundingRequests: []
       });
       return;
     }
@@ -706,8 +710,261 @@ async function mockTransferlyApi(page, options = {}) {
       return;
     }
 
+    if (path === '/api/user/me/points/funding/config') {
+      await json({
+        packages: [
+          { id: 'points_pkg_1000_ngn', name: '1,000 Points', points: 1000, price_minor: 100000, currency: 'NGN', bonus_points: 0, active: true, display_price: '₦1,000' },
+          { id: 'points_pkg_5000_ngn', name: '5,000 Points', points: 5000, price_minor: 500000, currency: 'NGN', bonus_points: 0, active: true, display_price: '₦5,000' }
+        ],
+        payment_destination: {
+          id: 'manual_ngn_destination_default',
+          provider: 'Opay',
+          account_name: 'TRANSFERLY TEST SERVICES',
+          account_number: '1234567890',
+          account_number_masked: '******7890',
+          currency: 'NGN',
+          instructions: 'Transfer exactly the amount shown.'
+        },
+        evidence_policy: { allowed_mime_types: ['image/png'], max_size_bytes: 8388608 },
+        economy: { points_to_naira_rate: 1, default_service_point_charge: 250, value_note: '1 Transferly Point = ₦1' }
+      });
+      return;
+    }
+
+    if (path === '/api/user/me/points/funding/requests' && method === 'GET') {
+      await json({ data: [] });
+      return;
+    }
+
+    if (path === '/api/user/me/points/funding/requests' && method === 'POST') {
+      const body = route.request().postDataJSON();
+      await json({
+        funding_request: {
+          id: 'funding_miniapp_1001',
+          public_reference: 'TP-20260809-A7F42C',
+          package_id: body.packageId,
+          requested_points: 5000,
+          expected_amount_minor: 500000,
+          display_amount: '₦5,000',
+          currency: 'NGN',
+          payment_method: 'MANUAL_BANK_TRANSFER',
+          payment_reference: 'TP-20260809-A7F42C',
+          destination_snapshot: {
+            provider: 'Opay',
+            account_name: 'TRANSFERLY TEST SERVICES',
+            account_number: '1234567890',
+            account_number_masked: '******7890',
+            currency: 'NGN'
+          },
+          status: 'PAYMENT_INSTRUCTIONS',
+          risk_status: 'NORMAL',
+          possible_duplicate: false,
+          created_at: '2026-08-09T11:00:00.000Z'
+        },
+        payment_destination: {
+          id: 'manual_ngn_destination_default',
+          provider: 'Opay',
+          account_name: 'TRANSFERLY TEST SERVICES',
+          account_number: '1234567890',
+          account_number_masked: '******7890',
+          currency: 'NGN'
+        }
+      }, 201);
+      return;
+    }
+
     if (path === '/api/admin/users') {
       await json({ data: [adminUser] });
+      return;
+    }
+
+    if (path === '/api/admin/finance/overview') {
+      await json({
+        overview: {
+          total_points_in_circulation: 1250500,
+          total_points_issued: 1500000,
+          total_points_consumed: 249500,
+          total_points_refunded: 2500,
+          total_adjustment_points: 0,
+          total_funding_minor: 125050000,
+          funding_today_minor: 18500000,
+          funding_month_minor: 64000000,
+          pending_funding: 17,
+          needs_review: 9,
+          rejected_funding: 3,
+          suspicious_transactions: 2,
+          reconciliation_issues: 0,
+          reconciliation_status: 'HEALTHY'
+        }
+      });
+      return;
+    }
+
+    if (path === '/api/admin/risk/overview') {
+      await json({
+        overview: {
+          open_cases: 12,
+          high_risk_users: 4,
+          critical_alerts: 1,
+          active_restrictions: 7,
+          manual_reviews: 18,
+          false_positives: 3
+        }
+      });
+      return;
+    }
+
+    if (path === '/api/admin/risk/cases') {
+      await json({
+        data: [
+          {
+            id: 'risk-case-1',
+            case_number: 'RC-82931',
+            user_id: 'demo-user',
+            domain: 'PAYMENT_RISK',
+            risk_level: 'HIGH',
+            status: 'OPEN',
+            title: 'PAYMENT_RISK requires review',
+            summary: 'RAPID_FUNDING, REPEATED_REJECTED_PAYMENTS',
+            assigned_to: 'finance-admin',
+            signal_ids: ['signal-1'],
+            related_resources: [{ type: 'points_funding_request', id: 'funding-admin-1001' }],
+            created_at: '2026-08-09T11:25:00.000Z',
+            updated_at: '2026-08-09T11:25:00.000Z'
+          }
+        ]
+      });
+      return;
+    }
+
+    if (path === '/api/admin/risk/signals') {
+      await json({
+        data: [
+          {
+            id: 'signal-1',
+            signal_type: 'RAPID_FUNDING',
+            domain: 'VELOCITY_RISK',
+            severity: 'HIGH',
+            source: 'risk-engine',
+            user_id: 'demo-user',
+            resource_type: 'points_funding_request',
+            resource_id: 'funding-admin-1001',
+            correlation_id: 'funding:funding-admin-1001',
+            reason: 'Funding attempt velocity exceeded configured threshold.',
+            created_at: '2026-08-09T11:25:00.000Z'
+          }
+        ]
+      });
+      return;
+    }
+
+    if (path === '/api/admin/points-funding' && method === 'GET') {
+      await json({
+        data: [
+          {
+            id: 'funding-admin-1001',
+            public_reference: 'TP-20260809-A7F42C',
+            user_id: 'demo-user',
+            user_name: 'Demo User',
+            user_email: 'demo@transferly.test',
+            requested_points: 5000,
+            expected_amount_minor: 500000,
+            display_amount: '₦5,000',
+            currency: 'NGN',
+            payment_method: 'MANUAL_BANK_TRANSFER',
+            payment_reference: 'TP-20260809-A7F42C',
+            destination_snapshot: {
+              provider: 'Opay',
+              account_name: 'TRANSFERLY TEST SERVICES',
+              account_number_masked: '******7890',
+              currency: 'NGN'
+            },
+            status: 'PAYMENT_REPORTED',
+            risk_status: 'NORMAL',
+            possible_duplicate: false,
+            assigned_to: null,
+            created_at: '2026-08-09T11:00:00.000Z',
+            submitted_at: '2026-08-09T11:04:00.000Z'
+          }
+        ]
+      });
+      return;
+    }
+
+    if (path === '/api/admin/points-funding/funding-admin-1001') {
+      await json({
+        funding_request: {
+          id: 'funding-admin-1001',
+          public_reference: 'TP-20260809-A7F42C',
+          user_id: 'demo-user',
+          user_name: 'Demo User',
+          user_email: 'demo@transferly.test',
+          requested_points: 5000,
+          expected_amount_minor: 500000,
+          display_amount: '₦5,000',
+          currency: 'NGN',
+          payment_reference: 'TP-20260809-A7F42C',
+          destination_snapshot: {
+            provider: 'Opay',
+            account_name: 'TRANSFERLY TEST SERVICES',
+            account_number_masked: '******7890',
+            currency: 'NGN'
+          },
+          evidence: {
+            file_id: 'evidence-1',
+            metadata: { mime_type: 'image/png', size_bytes: 1024 }
+          },
+          status: 'PAYMENT_REPORTED',
+          risk_status: 'NORMAL',
+          possible_duplicate: false,
+          created_at: '2026-08-09T11:00:00.000Z',
+          submitted_at: '2026-08-09T11:04:00.000Z'
+        }
+      });
+      return;
+    }
+
+    if (path === '/api/admin/finance/transactions') {
+      await json({
+        data: [
+          {
+            id: 'ptx-1',
+            type: 'PURCHASE_CREDIT',
+            direction: 'CREDIT',
+            points: 5000,
+            signed_points: 5000,
+            reference_type: 'POINTS_FUNDING_REQUEST',
+            reference_id: 'funding-admin-1001',
+            balance_after: 12500,
+            created_at: '2026-08-09T11:10:00.000Z'
+          }
+        ]
+      });
+      return;
+    }
+
+    if (path === '/api/admin/finance/reconciliation-alerts') {
+      await json({ data: [] });
+      return;
+    }
+
+    if (path === '/api/admin/payments/unmatched') {
+      await json({
+        data: [
+          {
+            id: 'payment-unmatched-1',
+            provider: 'opay',
+            provider_transaction_id: 'OPAY-TX-404',
+            provider_reference: 'UNKNOWN-REF',
+            amount_minor: 250000,
+            currency: 'NGN',
+            status: 'SUCCESS',
+            match_status: 'NO_MATCH',
+            risk_level: 'MEDIUM',
+            created_at: '2026-08-09T11:20:00.000Z'
+          }
+        ]
+      });
       return;
     }
 
@@ -1973,7 +2230,7 @@ test('mini app receipt vault searches and duplicates a receipt', async ({ page }
   await expect(page.getByText('Receipt duplicated')).toBeVisible();
 });
 
-test('mini app points wallet creates a native top-up order', async ({ page }) => {
+test('mini app points wallet creates a backend funding request', async ({ page }) => {
   await primeMiniAppUi(page);
   await mockTransferlyApi(page);
   await page.goto('/miniapp/wallet');
@@ -1981,16 +2238,16 @@ test('mini app points wallet creates a native top-up order', async ({ page }) =>
   await expect(page.getByText('points ready to spend')).toBeVisible();
   await expect(page.getByLabel('Point order readiness')).toContainText('Account linked');
 
-  await page.getByRole('button', { name: /250/i }).click();
-  await page.getByRole('button', { name: /Crypto Payment/i }).click();
-  await page.getByRole('button', { name: /Create point order/i }).click();
+  await page.getByRole('button', { name: /5,000 Points/i }).click();
+  await page.getByRole('button', { name: /Create funding request/i }).click();
 
-  await expect(page.getByRole('main').getByText('Point order created')).toBeVisible();
-  const order = page.getByRole('article').filter({ hasText: 'order_miniapp_1001' });
-  await expect(order).toBeVisible();
-  await expect(order.getByText('250 pts')).toBeVisible();
-  await expect(order.getByText('Payment pending')).toBeVisible();
-  await expect(order.getByRole('link', { name: /Vendor chat/i })).toBeVisible();
+  await expect(page.getByRole('main').getByText('Payment instructions ready')).toBeVisible();
+  const request = page.getByRole('article').filter({ hasText: 'TP-20260809-A7F42C' });
+  await expect(request).toBeVisible();
+  await expect(request.getByText('5,000 pts')).toBeVisible();
+  await expect(request.getByText('Payment instructions')).toBeVisible();
+  await expect(page.getByText('TRANSFERLY TEST SERVICES')).toBeVisible();
+  await expect(page.getByText('1 Transferly Point = ₦1').first()).toBeVisible();
 });
 
 test('mini app payout request requires readiness confirmation', async ({ page }) => {
@@ -2027,6 +2284,33 @@ test('admin payments workspace loads and opens an invoice detail drawer', async 
 
   await expect(page.getByText('Invoice Detail')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'INV-1001' })).toBeVisible();
+});
+
+test('admin finance center loads funding queue and opens funding review', async ({ page }) => {
+  await mockTransferlyApi(page);
+  await page.goto('/admin?tab=finance');
+
+  await expect(page.getByRole('heading', { name: 'Admin Finance Center' })).toBeVisible();
+  await expect(page.getByText('Points in circulation')).toBeVisible();
+  await expect(page.getByText('TP-20260809-A7F42C')).toBeVisible();
+  await expect(page.getByText('OPAY-TX-404')).toBeVisible();
+  await page.getByRole('button', { name: /Review/i }).click();
+
+  await expect(page.getByRole('dialog').getByText('Funding Review')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('₦5,000 = 5,000 pts')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('1 Point = ₦1')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('TRANSFERLY TEST SERVICES')).toBeVisible();
+});
+
+test('admin risk center loads cases and signals without exposing rule thresholds', async ({ page }) => {
+  await mockTransferlyApi(page);
+  await page.goto('/admin?tab=risk');
+
+  await expect(page.getByRole('heading', { name: 'Admin Risk Center' })).toBeVisible();
+  await expect(page.getByText('Open Cases')).toBeVisible();
+  await expect(page.getByText('RC-82931')).toBeVisible();
+  await expect(page.getByText('RAPID_FUNDING').first()).toBeVisible();
+  await expect(page.getByText(/Users never see rule names/i)).toBeVisible();
 });
 
 test('provider-first routes and legacy redirects land in provider workspaces', async ({ page }) => {

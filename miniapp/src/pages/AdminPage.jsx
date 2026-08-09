@@ -10,6 +10,8 @@ const AdminFAQTab = lazy(() => import('../components/AdminTabs/AdminFAQTab'));
 const AdminContentTab = lazy(() => import('../components/AdminTabs/AdminContentTab'));
 const AdminPaymentsTab = lazy(() => import('../components/AdminTabs/PaymentsTab'));
 const AdminUsersTab = lazy(() => import('../components/AdminTabs/AdminUsersTab'));
+const AdminFinanceTab = lazy(() => import('../components/AdminTabs/AdminFinanceTab'));
+const AdminRiskTab = lazy(() => import('../components/AdminTabs/AdminRiskTab'));
 
 function AdminTabFallback() {
   return (
@@ -29,6 +31,8 @@ export default function AdminPage() {
     { id: 'testimonials', label: 'Testimonials' },
     { id: 'faq', label: 'FAQ' },
     { id: 'content', label: 'Content Editor' },
+    { id: 'finance', label: 'Finance' },
+    { id: 'risk', label: 'Risk & Security' },
     { id: 'payments', label: 'PayPal Ops' },
     { id: 'users', label: 'Users' },
   ];
@@ -58,7 +62,7 @@ export default function AdminPage() {
     setActiveTab(tabId);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('tab', tabId);
-    if (tabId !== 'payments') {
+    if (!['payments', 'finance', 'risk'].includes(tabId)) {
       nextParams.delete('section');
     }
     setSearchParams(nextParams);
@@ -113,6 +117,8 @@ export default function AdminPage() {
           {activeTab === 'testimonials' && <AdminTestimonialsTab />}
           {activeTab === 'faq' && <AdminFAQTab />}
           {activeTab === 'content' && <AdminContentTab />}
+          {activeTab === 'finance' && <AdminFinanceTab />}
+          {activeTab === 'risk' && <AdminRiskTab />}
           {activeTab === 'payments' && <AdminPaymentsTab />}
           {activeTab === 'users' && <AdminUsersTab />}
         </Suspense>

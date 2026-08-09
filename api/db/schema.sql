@@ -44,7 +44,11 @@ CREATE TABLE IF NOT EXISTS wallets (
   paid_out_balance_cents INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CHECK (pending_balance_cents >= 0),
+  CHECK (available_balance_cents >= 0),
+  CHECK (frozen_balance_cents >= 0),
+  CHECK (paid_out_balance_cents >= 0)
 );
 
 CREATE TABLE IF NOT EXISTS ledger_entries (
@@ -64,7 +68,11 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
   metadata_json TEXT,
   created_at TEXT NOT NULL,
   FOREIGN KEY (wallet_id) REFERENCES wallets(id) ON DELETE CASCADE,
-  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CHECK (amount_cents > 0),
+  CHECK (debit_bucket IS NULL OR debit_bucket IN ('PENDING', 'AVAILABLE', 'FROZEN', 'PAID_OUT')),
+  CHECK (credit_bucket IS NULL OR credit_bucket IN ('PENDING', 'AVAILABLE', 'FROZEN', 'PAID_OUT')),
+  CHECK (debit_bucket IS NOT NULL OR credit_bucket IS NOT NULL)
 );
 
 CREATE TABLE IF NOT EXISTS invoices (
@@ -404,6 +412,119 @@ CREATE TABLE IF NOT EXISTS point_reservations (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS points_funding_packages (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  points INTEGER NOT NULL CHECK (points > 0),
+  price_minor INTEGER NOT NULL CHECK (price_minor > 0),
+  currency TEXT NOT NULL DEFAULT 'NGN',
+  min_amount_minor INTEGER NOT NULL DEFAULT 0 CHECK (min_amount_minor >= 0),
+  max_amount_minor INTEGER CHECK (max_amount_minor IS NULL OR max_amount_minor >= min_amount_minor),
+  bonus_points INTEGER NOT NULL DEFAULT 0 CHECK (bonus_points >= 0),
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  metadata_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payment_destinations (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  account_name TEXT NOT NULL,
+  account_number TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'NGN',
+  instructions TEXT,
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+  metadata_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS points_funding_requests (
+  id TEXT PRIMARY KEY,
+  public_reference TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  package_id TEXT NOT NULL,
+  requested_points INTEGER NOT NULL CHECK (requested_points > 0),
+  expected_amount_minor INTEGER NOT NULL CHECK (expected_amount_minor > 0),
+  currency TEXT NOT NULL,
+  payment_method TEXT NOT NULL,
+  payment_destination_id TEXT NOT NULL,
+  payment_reference TEXT NOT NULL UNIQUE,
+  destination_snapshot_json TEXT NOT NULL,
+  user_transaction_reference TEXT,
+  user_note TEXT,
+  evidence_file_id TEXT,
+  evidence_storage_key TEXT,
+  evidence_metadata_json TEXT,
+  status TEXT NOT NULL CHECK (status IN (
+    'DRAFT', 'PAYMENT_INSTRUCTIONS', 'PAYMENT_REPORTED', 'UNDER_REVIEW',
+    'APPROVED', 'POINTS_CREDITED', 'REJECTED', 'NEEDS_MORE_INFORMATION',
+    'CANCELLED', 'MANUAL_REVIEW'
+  )),
+  risk_status TEXT NOT NULL DEFAULT 'NORMAL',
+  possible_duplicate INTEGER NOT NULL DEFAULT 0 CHECK (possible_duplicate IN (0, 1)),
+  submitted_at TEXT,
+  reviewed_at TEXT,
+  reviewed_by TEXT,
+  assigned_to TEXT,
+  assigned_by TEXT,
+  assigned_at TEXT,
+  rejection_reason TEXT,
+  admin_note TEXT,
+  credited_at TEXT,
+  ledger_entry_key TEXT UNIQUE,
+  metadata_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+  FOREIGN KEY (package_id) REFERENCES points_funding_packages(id) ON DELETE RESTRICT,
+  FOREIGN KEY (payment_destination_id) REFERENCES payment_destinations(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS points_reconciliation_alerts (
+  id TEXT PRIMARY KEY,
+  alert_type TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  user_id TEXT,
+  funding_request_id TEXT,
+  expected_points INTEGER,
+  actual_points INTEGER,
+  details_json TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+  FOREIGN KEY (funding_request_id) REFERENCES points_funding_requests(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS payment_provider_transactions (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  provider_transaction_id TEXT NOT NULL,
+  provider_reference TEXT,
+  event_id TEXT,
+  amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+  currency TEXT NOT NULL,
+  status TEXT NOT NULL,
+  destination_json TEXT,
+  sender_json TEXT,
+  transaction_time TEXT,
+  verification_status TEXT NOT NULL,
+  match_status TEXT NOT NULL,
+  risk_level TEXT NOT NULL,
+  funding_request_id TEXT,
+  match_result_json TEXT,
+  metadata_json TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (funding_request_id) REFERENCES points_funding_requests(id) ON DELETE SET NULL,
+  UNIQUE(provider, provider_transaction_id),
+  UNIQUE(provider, event_id)
 );
 
 CREATE TABLE IF NOT EXISTS orders (

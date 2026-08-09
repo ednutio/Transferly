@@ -5,10 +5,11 @@ const { pointTransactionRepository } = require('../repositories/pointTransaction
 const { profileRepository } = require('../repositories/profileRepository');
 const { receiptRepository } = require('../repositories/receiptRepository');
 const { userRepository } = require('../repositories/userRepository');
-const { AUDIT_ACTOR_TYPE, POINT_TRANSACTION_TYPE } = require('../utils/constants');
+const { AUDIT_ACTOR_TYPE, POINT_TRANSACTION_TYPE, RISK_DOMAIN } = require('../utils/constants');
 const { AppError } = require('../utils/errors');
 const { auditLogService } = require('./auditLogService');
 const { pointLedgerService } = require('./pointLedgerService');
+const { riskEngineService } = require('./riskEngineService');
 
 async function getUserOrThrow(userId, client) {
   const user = await userRepository.findById(userId, client);
@@ -228,6 +229,23 @@ async function adjustUserPoints({ targetUserId, delta, reason, adminActorId, ide
     );
 
     if (ledgerResult.applied) {
+      await riskEngineService.evaluateEvent(
+        {
+          eventType: 'ADMIN_ADJUSTMENT',
+          domain: RISK_DOMAIN.ADMIN,
+          userId: targetUserId,
+          source: 'admin-points-adjustment',
+          resourceType: 'ADMIN_POINT_ADJUSTMENT',
+          resourceId: targetUserId,
+          correlationId: `admin-adjustment:${adminActorId}:${idempotencyKey}`,
+          metadata: {
+            adminActorId,
+            adjustmentPoints: Math.abs(Number(delta || 0))
+          }
+        },
+        { actorId: adminActorId, client }
+      );
+
       await auditLogService.log(
         {
           actorType: AUDIT_ACTOR_TYPE.ADMIN,
