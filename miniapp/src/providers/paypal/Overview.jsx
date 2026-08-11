@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileText, Send, Shield, Zap } from 'lucide-react';
+import { Activity, FileText, Gauge, RefreshCw, Send, Settings, Shield, WalletCards, Zap } from 'lucide-react';
 import { ProviderOverview } from '../shared/BaseProviderUI';
 
 /**
@@ -9,6 +9,17 @@ import { ProviderOverview } from '../shared/BaseProviderUI';
  * quick-action chips) below the shared metrics via the `children` slot.
  */
 export default function PayPalOverview({ manifest, dashboard, snapshot, loading, error }) {
+  const environment = String(snapshot?.environment ?? dashboard?.provider?.environment ?? dashboard?.environment ?? 'sandbox').toLowerCase().includes('prod') ? 'Live' : 'Sandbox';
+  const cards = [
+    ['Invoices', 'Create, send, refresh, and track hosted PayPal invoices.', 'Recipient link, status, reminders, and payment timeline', FileText],
+    ['Payouts', 'Submit payout batches, track status, and review payout readiness.', 'Batch state, idempotent submission, and tracking details', Send],
+    ['Transactions', 'Review provider transactions and reconcile activity.', 'Search, filter, and inspect linked records', Activity],
+    ['Webhooks', 'Verify delivery health, event flow, and signature readiness.', 'Delivery posture, dead-letter checks, and timeline events', Zap],
+    ['Readiness', 'Review configuration, environment, and setup status.', 'Sandbox/live mode, webhook state, and required env', Shield],
+    ['Balance / Status', 'Operational snapshots and provider health at a glance.', 'Provider readiness, health, and activity status', WalletCards]
+  ];
+  const actions = ['Open Hosted Invoice', 'Copy Invoice Link', 'Send Reminder', 'Refresh Status', 'Create QR', 'Request Payout', 'View Transactions', 'View Webhooks', 'View Readiness', 'View Settings'];
+
   return (
     <ProviderOverview
       manifest={manifest}
@@ -17,68 +28,30 @@ export default function PayPalOverview({ manifest, dashboard, snapshot, loading,
       loading={loading}
       error={error}
     >
-      {/* PayPal-specific callout section */}
-      <section className="space-y-3">
-        {/* Quick-action chips */}
+      <section className="space-y-4">
+        <div className="rounded-[28px] border border-[#0070e0]/25 bg-[#0070e0]/10 p-4">
+          <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-[#0070e0] px-3 py-1 text-xs font-black text-white">{environment}</span></div>
+          <h2 className="mt-3 text-2xl font-black text-[var(--miniapp-text-primary)]">PayPal Console</h2>
+          <p className="mt-1 text-sm font-bold text-[var(--miniapp-text-muted)]">Hosted PayPal workspace inside Transferly</p>
+          <p className="mt-2 text-xs font-black text-[#0070e0]">Invoices, payouts, transactions, webhooks, and readiness in one view</p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {cards.map(([title, copy, secondary, Icon]) => (
+            <article key={title} className="rounded-[22px] border border-[var(--miniapp-border-color)] bg-[var(--miniapp-secondary-surface)] p-4">
+              <Icon size={18} className="text-[#0070e0]" aria-hidden="true" />
+              <p className="mt-2 font-black text-[var(--miniapp-text-primary)]">{title}</p>
+              <p className="mt-1 text-xs font-semibold text-[var(--miniapp-text-muted)]">{copy}</p>
+              <p className="mt-2 text-xs font-black text-[#0070e0]">{secondary}</p>
+            </article>
+          ))}
+        </div>
         <div className="flex flex-wrap gap-2">
-          {[
-            { icon: FileText, label: 'Create Invoice', hint: 'Send a PayPal invoice to a buyer' },
-            { icon: Send, label: 'Request Payout', hint: 'Send funds to a PayPal account' },
-            { icon: Shield, label: 'Check Disputes', hint: 'Review open PayPal disputes' },
-            { icon: Zap, label: 'Webhook Events', hint: 'Recent PayPal webhook deliveries' }
-          ].map(({ icon: Icon, label, hint }) => (
-            <button
-              key={label}
-              type="button"
-              title={hint}
-              aria-label={hint}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-2xl border border-[var(--miniapp-border-color)] bg-[var(--miniapp-card-surface)] px-3 text-xs font-black text-[var(--miniapp-text-primary)] transition-opacity hover:opacity-80 active:opacity-60"
-            >
-              <Icon size={13} aria-hidden="true" />
+          {actions.map((label, index) => (
+            <button key={label} type="button" className={`${index === 0 || index === 5 ? 'bg-[#0070e0] text-white' : 'border border-[#0070e0]/25 bg-[var(--miniapp-card-surface)] text-[var(--miniapp-text-primary)]'} inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3 text-xs font-black`}>
+              {index === 3 ? <RefreshCw size={13} /> : index === 9 ? <Settings size={13} /> : null}
               {label}
             </button>
           ))}
-        </div>
-
-        {/* PayPal stat callouts */}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="rounded-[22px] border border-[var(--miniapp-border-color)] bg-[var(--miniapp-secondary-surface)] p-4">
-            <p className="text-xs font-black uppercase tracking-[0.14em] text-[var(--miniapp-text-muted)]">
-              Invoices
-            </p>
-            <p className="mt-2 text-base font-black text-[var(--miniapp-text-primary)]">
-              {dashboard?.invoices?.total ?? dashboard?.recent_invoices?.length ?? '—'}
-            </p>
-            <p className="mt-1 text-xs font-semibold text-[var(--miniapp-text-muted)]">
-              PayPal invoice collection · INVOICING.INVOICE.PAID → pending_balance
-            </p>
-          </div>
-          <div className="rounded-[22px] border border-[var(--miniapp-border-color)] bg-[var(--miniapp-secondary-surface)] p-4">
-            <p className="text-xs font-black uppercase tracking-[0.14em] text-[var(--miniapp-text-muted)]">
-              Payouts
-            </p>
-            <p className="mt-2 text-base font-black text-[var(--miniapp-text-primary)]">
-              {dashboard?.payouts?.total ?? dashboard?.recent_payouts?.length ?? '—'}
-            </p>
-            <p className="mt-1 text-xs font-semibold text-[var(--miniapp-text-muted)]">
-              PayPal mass payout · risk-checked · ledger-reserved
-            </p>
-          </div>
-        </div>
-
-        {/* PayPal environment badge */}
-        <div className="rounded-[22px] border border-[var(--miniapp-border-color)] bg-[var(--miniapp-secondary-surface)] px-4 py-3">
-          <p className="text-xs font-black text-[var(--miniapp-text-muted)]">
-            Environment:{' '}
-            <span className="font-black text-[var(--miniapp-text-primary)]">
-              {snapshot?.environment ?? dashboard?.environment ?? 'sandbox'}
-            </span>
-            {' · '}
-            Webhook ID set:{' '}
-            <span className="font-black text-[var(--miniapp-text-primary)]">
-              {snapshot?.configured ? 'yes' : 'no'}
-            </span>
-          </p>
         </div>
       </section>
     </ProviderOverview>

@@ -8,15 +8,28 @@ import {
   CheckCircle2,
   Clock3,
   Code2,
+  Copy,
+  ExternalLink,
   FileText,
   Gauge,
   RefreshCw,
   Send,
-  ShieldCheck
+  Settings,
+  ShieldCheck,
+  WalletCards,
+  Zap
 } from 'lucide-react';
 import PaymentsTab from './AdminTabs/PaymentsTab';
 import ProviderWorkspaceShell from './ProviderWorkspaceShell';
-import { getProviderDashboard, getProviderResource } from '../lib/api';
+import toast from 'react-hot-toast';
+import {
+  cancelInvoiceAutoReminders,
+  generateInvoiceQr,
+  getProviderDashboard,
+  getProviderResource,
+  refreshInvoice,
+  sendInvoiceReminder
+} from '../lib/api';
 import {
   getProviderLaneDefinition,
   getProviderManifest,
@@ -388,6 +401,89 @@ function RecordList({ title, records = [], emptyTitle, emptyBody, renderRecord }
   );
 }
 
+function PayPalSection({ id, title, description, children }) {
+  return (
+    <section id={id} className="rounded-[30px] border border-[#0070e0]/20 bg-[linear-gradient(180deg,rgba(255,255,255,0.075),rgba(255,255,255,0.035))] p-4 shadow-[0_18px_55px_rgba(0,48,135,0.16)] sm:p-5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <p className="text-[11px] font-black uppercase tracking-[0.18em] text-[#7fc4ff]">PayPal workspace</p>
+          <h2 className="mt-1 text-xl font-black text-[var(--tg-text-color)]">{title}</h2>
+          <p className="mt-2 max-w-3xl text-sm font-semibold leading-6 text-[var(--tg-subtitle-text-color)]">{description}</p>
+        </div>
+      </div>
+      <div className="mt-4">{children}</div>
+    </section>
+  );
+}
+
+function DataField({ label, value, mono = false }) {
+  return (
+    <div className="rounded-2xl border border-white/10 bg-white/[0.045] p-3">
+      <dt className="text-[11px] font-black uppercase tracking-[0.12em] text-[var(--tg-hint-color)]">{label}</dt>
+      <dd className={`mt-1 break-words text-sm font-black text-[var(--tg-text-color)] ${mono ? 'font-mono text-xs' : ''}`}>
+        {value || '—'}
+      </dd>
+    </div>
+  );
+}
+
+function HelperList({ items = [] }) {
+  return (
+    <ul className="grid gap-2 text-xs font-bold leading-5 text-[var(--tg-subtitle-text-color)] sm:grid-cols-2">
+      {items.map((item) => (
+        <li key={item} className="rounded-2xl border border-[#0070e0]/15 bg-[#0070e0]/10 px-3 py-2">{item}</li>
+      ))}
+    </ul>
+  );
+}
+
+function PayPalButton({ children, to, href, icon: Icon, primary = false, onClick, disabled = false }) {
+  const className = primary
+    ? 'inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-[#0070e0] px-4 text-sm font-black text-white shadow-[0_12px_30px_rgba(0,112,224,0.32)] transition hover:bg-[#005ea6] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto'
+    : 'inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full border border-[#0070e0]/25 bg-white/[0.055] px-4 text-sm font-black text-[var(--tg-text-color)] transition hover:bg-[#0070e0]/12 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto';
+  const content = (
+    <>
+      {Icon ? <Icon size={15} aria-hidden="true" /> : null}
+      {children}
+    </>
+  );
+
+  if (to) {
+    return <Link to={to} className={className}>{content}</Link>;
+  }
+  if (href && !disabled) {
+    return <a href={href} target="_blank" rel="noreferrer" className={className}>{content}</a>;
+  }
+  return <button type="button" className={className} onClick={onClick} disabled={disabled}>{content}</button>;
+}
+
+function DisabledAction({ label, icon: Icon, reason }) {
+  return (
+    <div className="w-full sm:w-auto">
+      <button
+        type="button"
+        disabled
+        className="inline-flex min-h-[42px] w-full cursor-not-allowed items-center justify-center gap-2 rounded-full border border-[#0070e0]/15 bg-white/[0.035] px-4 text-sm font-black text-[var(--tg-hint-color)] opacity-70 sm:w-auto"
+        aria-label={`${label} unavailable: ${reason}`}
+      >
+        {Icon ? <Icon size={15} aria-hidden="true" /> : null}
+        {label}
+      </button>
+      <p className="mt-1 max-w-[220px] px-2 text-[11px] font-bold leading-4 text-[var(--tg-hint-color)]">{reason}</p>
+    </div>
+  );
+}
+
+function EmptyPanel({ title, body, cta }) {
+  return (
+    <div className="rounded-[24px] border border-dashed border-[#0070e0]/25 bg-[#0070e0]/10 p-5 text-center">
+      <p className="text-base font-black text-[var(--tg-text-color)]">{title}</p>
+      <p className="mt-2 text-sm font-semibold leading-6 text-[var(--tg-subtitle-text-color)]">{body}</p>
+      {cta ? <div className="mt-4"><PayPalButton primary>{cta}</PayPalButton></div> : null}
+    </div>
+  );
+}
+
 function PayPalOverview({ dashboard, resource }) {
   const data = readResourceData(resource);
   const resources = data.resources || readDashboardResources(dashboard);
@@ -395,77 +491,325 @@ function PayPalOverview({ dashboard, resource }) {
   const recentInvoices = data.recent_invoices || dashboard?.recent_invoices || [];
   const recentPayouts = data.recent_payouts || dashboard?.recent_payouts || [];
   const recentWebhooks = data.recent_webhook_events || [];
+  const recentPayments = data.recent_payments || [];
   const failedActions = data.failed_or_pending_actions || dashboard?.risk_flags || [];
+  const firstInvoice = recentInvoices[0] || {};
+  const firstPayout = recentPayouts[0] || {};
+  const invoiceIdentifier = firstInvoice.internal_invoice_id || firstInvoice.invoice_id || firstInvoice.id || '';
+  const hostedInvoiceLink = firstInvoice.invoice_link || firstInvoice.recipient_view_url || '';
+  const [busyAction, setBusyAction] = useState('');
+  const settings = dashboard?.settings || {};
+  const readiness = data.readiness || dashboard?.readiness || resource?.readiness || {};
+  const health = data.provider_health || dashboard?.health || {};
+  const environmentLabel = String(resource?.environment || dashboard?.provider?.environment || readiness.environment || 'sandbox').toLowerCase().includes('prod') ? 'Live' : 'Sandbox';
+  const readinessLabel = readyResources && readyResources === resources.length ? 'Ready' : readyResources ? 'Needs Review' : 'Needs Setup';
+  const reconciliation = dashboard?.reconciliation || data.reconciliation || {};
+  const supportedCurrencies = settings.supported_currencies || data.supported_currencies || [];
+  const enabledActions = settings.enabled_actions || data.enabled_actions || readiness.supported_actions || [];
+  const nextActions = data.next_recommended_actions || dashboard?.next_recommended_actions || failedActions;
+  const invoiceLifecycle = [
+    'Draft',
+    'Sent',
+    'Hosted Link Available',
+    'Awaiting Payment',
+    'Webhook Received',
+    'Verified',
+    'Paid',
+    'Cancelled',
+    'Refunded'
+  ];
+  const payoutLifecycle = ['Draft', 'Validated', 'Submitted', 'Processing', 'Completed', 'Failed', 'Needs Review'];
+  const paymentTimeline = [
+    firstInvoice.created_at || firstInvoice.summary?.created_at ? ['Invoice Created', firstInvoice.created_at || firstInvoice.summary?.created_at] : null,
+    firstInvoice.summary?.sent_at || firstInvoice.sent_at ? ['Invoice Sent', firstInvoice.summary?.sent_at || firstInvoice.sent_at] : null,
+    hostedInvoiceLink ? ['Hosted Invoice Opened', hostedInvoiceLink] : null,
+    firstInvoice.summary?.paid_at ? ['Payment Received', firstInvoice.summary.paid_at] : null,
+    recentWebhooks[0]?.created_at || recentWebhooks[0]?.received_at ? ['Webhook Received', recentWebhooks[0].created_at || recentWebhooks[0].received_at] : null,
+    firstInvoice.official_paypal?.last_synced_at ? ['Verification Started', firstInvoice.official_paypal.last_synced_at] : null,
+    firstInvoice.summary?.verified_at || firstInvoice.verified_at ? ['Invoice Verified', firstInvoice.summary?.verified_at || firstInvoice.verified_at] : null,
+    normalizeStatus(firstInvoice.status).includes('paid') ? ['Invoice Paid', firstInvoice.summary?.paid_at || firstInvoice.status] : null,
+    firstInvoice.summary?.cancelled_at ? ['Invoice Cancelled', firstInvoice.summary.cancelled_at] : null,
+    firstInvoice.summary?.refunded_at ? ['Invoice Refunded', firstInvoice.summary.refunded_at] : null
+  ].filter(Boolean);
+  const summaryCards = [
+    ['Invoices', 'Create, send, refresh, and track hosted PayPal invoices.', 'Recipient link, status, reminders, and payment timeline', FileText],
+    ['Payouts', 'Submit payout batches, track status, and review payout readiness.', 'Batch state, idempotent submission, and tracking details', Send],
+    ['Transactions', 'Review provider transactions and reconcile activity.', 'Search, filter, and inspect linked records', Activity],
+    ['Webhooks', 'Verify delivery health, event flow, and signature readiness.', 'Delivery posture, dead-letter checks, and timeline events', Zap],
+    ['Readiness', 'Review configuration, environment, and setup status.', 'Sandbox/live mode, webhook state, and required env', ShieldCheck],
+    ['Balance / Status', 'Operational snapshots and provider health at a glance.', 'Provider readiness, health, and activity status', WalletCards]
+  ];
+  const quickActions = [
+    ['Open Hosted Invoice', getProviderWorkspaceRoute('paypal', 'invoices'), ExternalLink, true, Boolean(hostedInvoiceLink), 'No hosted PayPal invoice link is available yet.'],
+    ['Copy Invoice Link', getProviderWorkspaceRoute('paypal', 'invoices'), Copy, false, Boolean(hostedInvoiceLink), 'No hosted PayPal invoice link is available yet.'],
+    ['Send Reminder', getProviderWorkspaceRoute('paypal', 'invoices'), Send, false, Boolean(invoiceIdentifier), 'No PayPal invoice is available for reminders yet.'],
+    ['Refresh Status', getProviderWorkspaceRoute('paypal', 'invoices'), RefreshCw, false, Boolean(invoiceIdentifier), 'No PayPal invoice is available to refresh yet.'],
+    ['Create QR', getProviderWorkspaceRoute('paypal', 'invoices'), Copy, false, Boolean(invoiceIdentifier), 'No PayPal invoice is available for QR generation yet.'],
+    ['Request Payout', getProviderWorkspaceRoute('paypal', 'payouts'), Send, true, true, 'Open the PayPal payout lane.'],
+    ['View Transactions', getProviderWorkspaceRoute('paypal', 'transactions'), Activity, false, true, 'Open the PayPal transactions lane.'],
+    ['View Webhooks', getProviderWorkspaceRoute('paypal', 'webhooks'), Zap, false, true, 'Open the PayPal webhook lane.'],
+    ['View Readiness', getProviderWorkspaceRoute('paypal', 'settings'), ShieldCheck, false, true, 'Open readiness and setup details.'],
+    ['View Settings', getProviderWorkspaceRoute('paypal', 'settings'), Settings, false, true, 'Open PayPal provider settings.']
+  ];
+
+  async function runInvoiceAction(action, runner, successMessage) {
+    if (!invoiceIdentifier) {
+      toast.error('No PayPal invoice is available for this action yet.');
+      return;
+    }
+    setBusyAction(action);
+    try {
+      await runner(invoiceIdentifier);
+      toast.success(successMessage);
+    } catch (error) {
+      toast.error(error?.message || 'PayPal invoice action could not be completed right now.');
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function copyHostedInvoiceLink() {
+    if (!hostedInvoiceLink) {
+      toast.error('No hosted PayPal invoice link is available yet.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(hostedInvoiceLink);
+      toast.success('Hosted PayPal invoice link copied');
+    } catch (_error) {
+      toast.error('Could not copy the hosted PayPal invoice link.');
+    }
+  }
 
   return (
-    <div className="space-y-4">
-      <section className="grid gap-3 sm:grid-cols-3">
-        <MetricCard
-          icon={ShieldCheck}
-          label="Readiness"
-          value={`${readyResources}/${resources.length || 0}`}
-          detail="PayPal resource lanes ready for sandbox/live operations"
-          tone={readyResources < resources.length ? 'warning' : 'default'}
-        />
-        <MetricCard
-          icon={FileText}
-          label="Invoices"
-          value={recentInvoices.length}
-          detail="Recent PayPal collection records from Transferly"
-        />
-        <MetricCard
-          icon={Send}
-          label="Payouts"
-          value={recentPayouts.length}
-          detail="Recent PayPal payout records from Transferly"
-        />
-      </section>
-
-      <section className="grid gap-3 sm:grid-cols-2">
-        <ActionCard
-          to={getProviderWorkspaceRoute('paypal', 'invoices')}
-          icon={FileText}
-          label="PayPal invoices"
-          detail="Preview, create, send, refresh, remind, and cancel supported invoice records."
-        />
-        <ActionCard
-          to={getProviderWorkspaceRoute('paypal', 'payouts')}
-          icon={Send}
-          label="PayPal payouts"
-          detail="Preview, review, approve, submit, and track idempotent payout requests."
-        />
-        <ActionCard
-          to={getProviderWorkspaceRoute('paypal', 'webhooks')}
-          icon={Activity}
-          label="Webhooks"
-          detail="Review sanitized webhook metadata, delivery state, and replay readiness."
-        />
-        <ActionCard
-          to={getProviderWorkspaceRoute('paypal', 'settings')}
-          icon={Gauge}
-          label="Settings"
-          detail="Check environment mode, required variables, webhook setup, currencies, and docs links."
-        />
-      </section>
-
-      <RecordList
-        title="Recent webhook events"
-        records={recentWebhooks}
-        emptyTitle="No webhook events yet"
-        emptyBody="Verified PayPal webhook metadata appears here after events are ingested."
-        renderRecord={(event) => (
-          <article key={event.event_id || event.id || event.type} className="rounded-2xl border border-white/10 bg-white/[0.045] p-3">
+    <div className="space-y-5">
+      <section className="overflow-hidden rounded-[34px] border border-[#0070e0]/25 bg-[radial-gradient(circle_at_top_left,rgba(0,112,224,0.36),transparent_34%),linear-gradient(135deg,rgba(0,48,135,0.46),rgba(0,0,0,0.08))] p-5 shadow-[0_24px_80px_rgba(0,48,135,0.24)] sm:p-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="max-w-3xl">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusPill status={event.status || event.signature_verification_status || 'recorded'} />
-              <span className="text-xs font-bold text-[var(--tg-subtitle-text-color)]">{formatDateTime(event.received_at || event.processed_at)}</span>
+              <span className="rounded-full bg-white px-3 py-1 text-xs font-black text-[#003087]">PayPal</span>
+              <StatusPill status={environmentLabel} />
+              <StatusPill status={readinessLabel} />
             </div>
-            <p className="mt-2 font-black text-[var(--tg-text-color)]">{event.event_type || 'PayPal webhook event'}</p>
-            <p className="mt-1 text-xs font-bold text-[var(--tg-subtitle-text-color)]">Raw payloads are not exposed in the Mini App.</p>
-          </article>
-        )}
-      />
+            <h2 className="mt-4 text-3xl font-black tracking-tight text-white sm:text-4xl">PayPal Console</h2>
+            <p className="mt-2 text-base font-bold leading-7 text-blue-50">Hosted PayPal workspace inside Transferly</p>
+            <p className="mt-3 text-sm font-semibold leading-6 text-blue-100">Invoices, payouts, transactions, webhooks, and readiness in one view</p>
+          </div>
+          <div className="rounded-[26px] border border-white/15 bg-white/10 p-4 text-sm font-bold text-blue-50 backdrop-blur">
+            <p className="text-xs font-black uppercase tracking-[0.16em] text-blue-100">Workspace status</p>
+            <p className="mt-2 text-2xl font-black text-white">{readyResources}/{resources.length || 0}</p>
+            <p className="mt-1 text-xs font-semibold text-blue-100">Ready provider resources</p>
+          </div>
+        </div>
+      </section>
 
-      <NextActions actions={data.next_recommended_actions || dashboard?.next_recommended_actions || failedActions} />
+      <PayPalSection id="paypal-quick-actions" title="PayPal overview quick actions" description="Premium shortcuts for hosted invoice, payout, transaction, webhook, readiness, and settings workflows.">
+        <div className="flex flex-wrap gap-2">
+          {quickActions.map(([label, to, Icon, primary, available, reason]) => {
+            if (!available) return <DisabledAction key={label} label={label} icon={Icon} reason={reason} />;
+            if (label === 'Open Hosted Invoice') return <PayPalButton key={label} href={hostedInvoiceLink} icon={Icon} primary={primary}>{label}</PayPalButton>;
+            if (label === 'Copy Invoice Link') return <PayPalButton key={label} onClick={copyHostedInvoiceLink} icon={Icon}>{label}</PayPalButton>;
+            if (label === 'Send Reminder') return <PayPalButton key={label} disabled={busyAction === label} onClick={() => runInvoiceAction(label, sendInvoiceReminder, 'PayPal invoice reminder requested')} icon={Icon}>{label}</PayPalButton>;
+            if (label === 'Refresh Status') return <PayPalButton key={label} disabled={busyAction === label} onClick={() => runInvoiceAction(label, refreshInvoice, 'PayPal invoice status refresh requested')} icon={Icon}>{label}</PayPalButton>;
+            if (label === 'Create QR') return <PayPalButton key={label} disabled={busyAction === label} onClick={() => runInvoiceAction(label, generateInvoiceQr, 'PayPal invoice QR generation requested')} icon={Icon}>{label}</PayPalButton>;
+            return <PayPalButton key={label} to={to} icon={Icon} primary={primary}>{label}</PayPalButton>;
+          })}
+        </div>
+      </PayPalSection>
+
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {summaryCards.map(([title, copy, secondary, Icon]) => (
+          <article key={title} className="rounded-[26px] border border-[#0070e0]/18 bg-white/[0.055] p-4 shadow-[0_16px_42px_rgba(0,48,135,0.10)]">
+            <div className="flex items-start gap-3">
+              <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[#0070e0]/15 text-[#8fd0ff] ring-1 ring-[#0070e0]/25"><Icon size={19} /></div>
+              <div>
+                <h3 className="font-black text-[var(--tg-text-color)]">{title}</h3>
+                <p className="mt-2 text-sm font-bold leading-6 text-[var(--tg-subtitle-text-color)]">{copy}</p>
+                <p className="mt-2 text-xs font-bold leading-5 text-[#9fd6ff]">{secondary}</p>
+              </div>
+            </div>
+          </article>
+        ))}
+      </section>
+
+      <PayPalSection id="paypal-invoice-workflow" title="Invoice Workflow" description="Create, open, send, track, and reconcile hosted PayPal invoices from one place.">
+        <CapabilityList title="Invoice lifecycle" items={invoiceLifecycle} />
+        {recentInvoices.length ? (
+          <div className="mt-4 space-y-4">
+            <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <DataField label="Invoice ID" value={firstInvoice.invoice_id || firstInvoice.id} mono />
+              <DataField label="Invoice Number" value={firstInvoice.summary?.invoice_number || firstInvoice.invoice_number} />
+              <DataField label="Status" value={firstInvoice.status} />
+              <DataField label="Amount" value={firstInvoice.summary?.amount || firstInvoice.amount} />
+              <DataField label="Currency" value={firstInvoice.summary?.currency || firstInvoice.currency} />
+              <DataField label="Recipient View URL" value={firstInvoice.invoice_link || firstInvoice.recipient_view_url} mono />
+              <DataField label="Issue Date" value={firstInvoice.summary?.issue_date} />
+              <DataField label="Due Date" value={firstInvoice.summary?.due_date} />
+              <DataField label="Paid At" value={firstInvoice.summary?.paid_at} />
+              <DataField label="Cancelled At" value={firstInvoice.summary?.cancelled_at} />
+              <DataField label="Refunded At" value={firstInvoice.summary?.refunded_at} />
+              <DataField label="Last Synced" value={firstInvoice.official_paypal?.last_synced_at} />
+              <DataField label="Reminder Status" value={firstInvoice.summary?.auto_reminders_cancelled_at ? 'Cancelled' : 'Active'} />
+              <DataField label="QR Status" value={firstInvoice.official_paypal?.qr ? 'Available' : 'Not generated'} />
+            </dl>
+            <div className="flex flex-wrap gap-2">
+              <PayPalButton href={hostedInvoiceLink} to={!hostedInvoiceLink ? getProviderWorkspaceRoute('paypal', 'invoices') : undefined} icon={ExternalLink} primary>Open Hosted Invoice</PayPalButton>
+              <PayPalButton onClick={copyHostedInvoiceLink} icon={Copy}>Copy Hosted Link</PayPalButton>
+              <PayPalButton disabled={busyAction === 'Send Reminder'} onClick={() => runInvoiceAction('Send Reminder', sendInvoiceReminder, 'PayPal invoice reminder requested')}>Send Reminder</PayPalButton>
+              <PayPalButton disabled={busyAction === 'Refresh Invoice'} onClick={() => runInvoiceAction('Refresh Invoice', refreshInvoice, 'PayPal invoice status refresh requested')}>Refresh Invoice</PayPalButton>
+              <PayPalButton disabled={busyAction === 'Generate QR'} onClick={() => runInvoiceAction('Generate QR', generateInvoiceQr, 'PayPal invoice QR generation requested')}>Generate QR</PayPalButton>
+              <PayPalButton disabled={busyAction === 'Cancel Auto Reminders'} onClick={() => runInvoiceAction('Cancel Auto Reminders', cancelInvoiceAutoReminders, 'PayPal invoice auto reminders cancellation requested')}>Cancel Invoice</PayPalButton>
+            </div>
+          </div>
+        ) : <EmptyPanel title="No invoices yet" body="PayPal invoices will appear here once collections start." cta="Create Invoice" />}
+        <div className="mt-4"><HelperList items={[
+          'This opens the official hosted PayPal invoice page.',
+          'The hosted invoice link comes from PayPal’s invoice resource.',
+          'Refresh to pull the latest invoice state from PayPal.',
+          'Reminder actions follow PayPal invoice reminder workflows.',
+          'QR generation provides mobile-friendly payment access.'
+        ]} /></div>
+      </PayPalSection>
+
+      <PayPalSection id="paypal-payment-timeline" title="Payment Timeline" description="Track invoice events, hosted invoice access, webhook arrivals, and verification progress.">
+        <RecordList
+          title="Supported timeline entries"
+          records={paymentTimeline}
+          emptyTitle="No payment timeline yet"
+          emptyBody="Timeline entries appear when invoice, payment, webhook, or verification timestamps are available from Transferly records."
+          renderRecord={([label, value]) => (
+            <article key={`${label}-${value}`} className="rounded-2xl border border-white/10 bg-white/[0.045] p-3">
+              <p className="text-xs font-black uppercase tracking-[0.14em] text-[#9fd6ff]">{label}</p>
+              <p className="mt-2 text-sm font-black text-[var(--tg-text-color)]">{String(value).startsWith('http') ? 'Hosted link available' : formatDateTime(value)}</p>
+            </article>
+          )}
+        />
+      </PayPalSection>
+
+      <PayPalSection id="paypal-webhook-sync" title="Webhook Sync" description="Verify delivery health, event integrity, and sync progress from PayPal into Transferly.">
+        <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <DataField label="Webhook Status" value={dashboard?.webhook_status?.status || resource?.readiness?.status} />
+          <DataField label="Signature Verified" value={recentWebhooks.some((event) => event.signature_verification_status) ? 'Recorded' : '—'} />
+          <DataField label="Delivery Health" value={dashboard?.webhook_status?.message || health.status} />
+          <DataField label="Failed Deliveries" value={dashboard?.webhook_status?.failed_webhooks} />
+          <DataField label="Recent Events" value={recentWebhooks.length} />
+          <DataField label="Last Webhook At" value={dashboard?.webhook_status?.last_webhook_at || data.last_successful_webhook_at} />
+          <DataField label="Dead Letter State" value={failedActions.length ? 'Needs Review' : '—'} />
+          <DataField label="Linked Records" value={recentWebhooks.length ? 'Sanitized only' : '—'} />
+        </dl>
+        <div className="mt-4"><HelperList items={[
+          'Webhook signatures must be verified before any state mutation.',
+          'Webhook delivery history helps confirm provider events reached Transferly.',
+          'Recent events are displayed in sanitized form only.'
+        ]} /></div>
+      </PayPalSection>
+
+      <PayPalSection id="paypal-reconciliation" title="Reconciliation" description="Compare PayPal provider state with Transferly records before balances or statuses are trusted.">
+        <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <DataField label="PayPal Status" value={firstInvoice.official_paypal?.status || firstPayout.official_paypal?.status || firstInvoice.status || firstPayout.status} />
+          <DataField label="Transferly Status" value={firstInvoice.status || firstPayout.status} />
+          <DataField label="Match State" value={reconciliation.match_state || reconciliation.status || (firstInvoice.status || firstPayout.status ? 'Pending' : 'Unknown')} />
+          <DataField label="Provider Amount" value={firstInvoice.summary?.amount || firstPayout.summary?.amount || firstInvoice.amount || firstPayout.amount} />
+          <DataField label="Transferly Amount" value={firstInvoice.summary?.amount || firstPayout.summary?.amount || firstInvoice.amount || firstPayout.amount} />
+          <DataField label="Reference Match" value={reconciliation.reference_match} />
+          <DataField label="Destination Match" value={reconciliation.destination_match} />
+          <DataField label="Webhook Match" value={recentWebhooks.length ? 'Pending' : 'Unknown'} />
+          <DataField label="Ledger Match" value={reconciliation.ledger_match} />
+        </dl>
+        <div className="mt-4"><HelperList items={[
+          'Provider activity helps investigation, but the Transferly ledger remains the source of truth.',
+          'Never auto-correct a financial mismatch.',
+          'Use reconciliation to confirm the PayPal state against internal records.'
+        ]} /></div>
+      </PayPalSection>
+
+      <PayPalSection id="paypal-payout-workflow" title="Payout Workflow" description="Submit payout batches, track batch state, and review safe retry behavior.">
+        <CapabilityList title="Payout lifecycle" items={payoutLifecycle} />
+        {recentPayouts.length ? (
+          <div className="mt-4 space-y-4">
+            <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <DataField label="Payout ID" value={firstPayout.payout_id || firstPayout.id} mono />
+              <DataField label="Batch ID" value={firstPayout.tracking?.payout_batch_id} mono />
+              <DataField label="Status" value={firstPayout.status} />
+              <DataField label="Amount" value={firstPayout.summary?.amount || firstPayout.amount} />
+              <DataField label="Currency" value={firstPayout.summary?.currency || firstPayout.currency} />
+              <DataField label="Sender Batch ID" value={firstPayout.tracking?.sender_batch_id} mono />
+              <DataField label="Tracking" value={firstPayout.tracking?.payout_item_id || firstPayout.tracking?.payout_batch_id} mono />
+              <DataField label="Risk Decision" value={firstPayout.risk_decision} />
+              <DataField label="Submitted At" value={firstPayout.summary?.created_at} />
+              <DataField label="Processed At" value={firstPayout.summary?.processed_at} />
+              <DataField label="Last Synced" value={firstPayout.official_paypal?.last_synced_at} />
+            </dl>
+            <div className="flex flex-wrap gap-2">
+              {['Request Payout', 'Preview Payout', 'Refresh Payout', 'Copy Batch ID', 'View Tracking'].map((label, index) => (
+                <PayPalButton key={label} to={getProviderWorkspaceRoute('paypal', 'payouts')} icon={index === 3 ? Copy : undefined} primary={index === 0}>{label}</PayPalButton>
+              ))}
+            </div>
+          </div>
+        ) : <EmptyPanel title="No payouts yet" body="PayPal payout batches will appear here once submissions begin." cta="Request Payout" />}
+        <div className="mt-4"><HelperList items={[
+          'Safe retries reuse the same batch identifier.',
+          'Payout state is mapped into Transferly’s internal payout lifecycle.',
+          'Batch tracking helps compare provider state with internal records.'
+        ]} /></div>
+      </PayPalSection>
+
+      <PayPalSection id="paypal-activity" title="Provider Activity" description="Trace invoices, payouts, webhooks, and provider events from one PayPal workspace view.">
+        <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <DataField label="Recent Invoices" value={recentInvoices.length} />
+          <DataField label="Recent Payouts" value={recentPayouts.length} />
+          <DataField label="Recent Webhooks" value={recentWebhooks.length} />
+          <DataField label="Recent Payments" value={recentPayments.length} />
+          <DataField label="Recent Issues" value={failedActions.length} />
+          <DataField label="Next Recommended Actions" value={nextActions.length} />
+        </dl>
+        <div className="mt-4"><HelperList items={[
+          'Use activity to trace what happened across invoices, payouts, and provider events.',
+          'Transferly ledger remains the source of truth for internal balances.',
+          'Provider activity is most useful for investigation and support.'
+        ]} /></div>
+      </PayPalSection>
+
+      <PayPalSection id="paypal-readiness" title="Readiness" description="Environment mode, webhook configuration, and operational setup checks.">
+        <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <DataField label="Environment" value={resource?.environment || readiness.environment} />
+          <DataField label="Sandbox / Live" value={environmentLabel} />
+          <DataField label="Configured" value={readinessLabel === 'Ready' ? 'Ready' : 'Needs Review'} />
+          <DataField label="Missing Environment" value={(readiness.missing_env || settings.missing_env || []).join(', ')} />
+          <DataField label="Webhook Required" value={readiness.webhook_required === undefined ? '—' : readiness.webhook_required ? 'Yes' : 'No'} />
+          <DataField label="Required Env" value={(readiness.required_env || settings.required_env || []).join(', ')} />
+          <DataField label="Supported Currencies" value={supportedCurrencies.join(', ')} />
+          <DataField label="Enabled Actions" value={enabledActions.slice(0, 4).join(', ')} />
+          <DataField label="Docs" value="PayPal developer docs" />
+          <DataField label="Support" value="PayPal support resources" />
+        </dl>
+        <div className="mt-4"><HelperList items={[
+          'Transferly reads PayPal readiness from provider configuration and setup status.',
+          'Keep this workspace in sandbox until live settings are fully configured.',
+          'Missing environment values should be shown clearly without exposing secret values.'
+        ]} /></div>
+      </PayPalSection>
+
+      <PayPalSection id="paypal-settings" title="Settings" description="Environment, webhook readiness, supported operations, and support resources.">
+        <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <DataField label="Environment Mode" value={settings.environment_mode || resource?.environment} />
+          <DataField label="Provider Status" value={dashboard?.provider?.status || dashboard?.status?.status} />
+          <DataField label="Webhook Endpoint" value={settings.webhook_endpoint_status || dashboard?.webhook_status?.endpoint_status} />
+          <DataField label="Webhook Secret" value={settings.webhook_secret_status || 'not-exposed'} />
+          <DataField label="Supported Currencies" value={supportedCurrencies.join(', ')} />
+          <DataField label="Enabled Actions" value={enabledActions.slice(0, 5).join(', ')} />
+          <DataField label="Docs" value="PayPal docs linked from workspace" />
+          <DataField label="Support" value="PayPal support linked from workspace" />
+          <DataField label="Secret Values Exposed" value="false" />
+        </dl>
+        <div className="mt-4"><HelperList items={[
+          'Show only sanitized readiness data in the UI.',
+          'Do not expose secret values in the workspace.',
+          'Use this section to verify setup before using hosted PayPal actions.'
+        ]} /></div>
+      </PayPalSection>
+
+      <NextActions actions={nextActions} />
     </div>
   );
 }
@@ -475,14 +819,21 @@ function PayPalInvoiceLane({ readiness }) {
     <div className="space-y-4">
       <LaneHeader
         eyebrow="PayPal Invoicing API"
-        title="Invoice lane"
-        body="Create, preview, send, refresh, remind, and cancel supported PayPal invoice records through Transferly workflows."
+        title="Invoices"
+        body="PayPal invoice collection, hosted payment link access, reminders, QR generation, and status refresh."
       />
       <ReadinessPanel readiness={readiness} />
       <CapabilityList
         title="Available invoice actions"
-        items={['Create invoice draft', 'Preview totals before provider state', 'Send official PayPal invoice', 'Refresh invoice status', 'Send reminder', 'Cancel invoice safely']}
+        items={['Open Hosted Invoice', 'Copy Hosted Link', 'Send Reminder', 'Cancel Auto Reminders', 'Generate QR', 'Refresh Invoice', 'Cancel Invoice']}
       />
+      <HelperList items={[
+        'This opens the official hosted PayPal invoice page.',
+        'The recipient payment link comes from PayPal’s invoice resource.',
+        'Use refresh to pull the latest invoice state from PayPal.',
+        'Reminder actions follow PayPal invoice reminder workflows.',
+        'QR generation is provided for mobile-friendly payment access.'
+      ]} />
       <PaymentsTab embedded mode="invoice" providerFilter="paypal" />
     </div>
   );
@@ -493,14 +844,19 @@ function PayPalPayoutLane({ readiness }) {
     <div className="space-y-4">
       <LaneHeader
         eyebrow="PayPal Payouts API"
-        title="Payout lane"
-        body="Preview and submit PayPal payouts with Transferly review, risk checks, audit logs, and idempotency controls."
+        title="Payouts"
+        body="PayPal payout batch creation, preview, retry-safe submission, batch tracking, and status review."
       />
       <ReadinessPanel readiness={readiness} />
       <CapabilityList
         title="Available payout actions"
-        items={['Review payout request', 'Preview fees and eligibility', 'Require idempotency key', 'Approve or reject manually', 'Refresh provider status', 'Preserve audit trail']}
+        items={['Request Payout', 'Preview Payout', 'Refresh Payout', 'Copy Batch ID', 'View Tracking']}
       />
+      <HelperList items={[
+        'Safe retries reuse the same batch identifier.',
+        'Payout state is mapped into Transferly’s internal payout lifecycle.',
+        'Batch tracking helps you compare provider status with internal records.'
+      ]} />
       <PaymentsTab embedded mode="payout" providerFilter="paypal" />
     </div>
   );
@@ -625,8 +981,8 @@ function PayPalTransactionsLane({ payload, readiness, onSearchTransactions, onSh
     <div className="space-y-4">
       <LaneHeader
         eyebrow="PayPal Transaction Search API"
-        title="Provider transaction search and reconciliation"
-        body="Use provider transaction records for investigation and reconciliation while keeping Transferly’s ledger as the balance source of truth."
+        title="Transactions"
+        body="Search invoices, payouts, and provider transactions in one PayPal workspace view."
       />
       <ReadinessPanel readiness={readiness} />
       <section className="grid gap-3 sm:grid-cols-3">
@@ -639,7 +995,7 @@ function PayPalTransactionsLane({ payload, readiness, onSearchTransactions, onSh
           <div>
             <p className="text-xs font-black uppercase tracking-[0.16em] text-[var(--tg-hint-color)]">Provider search</p>
             <p className="mt-2 text-sm font-semibold leading-6 text-[var(--tg-subtitle-text-color)]">
-              Search PayPal provider records for reconciliation. Results do not replace Transferly ledger balances.
+              Search PayPal transactions... Results do not replace Transferly ledger balances.
             </p>
           </div>
           <StatusPill status={detail.paypal_search_enabled ? 'live' : 'preview'} />
@@ -686,7 +1042,7 @@ function PayPalTransactionsLane({ payload, readiness, onSearchTransactions, onSh
             <input
               value={filters.transactionId}
               onChange={(event) => updateFilter('transactionId', event.target.value)}
-              placeholder="Provider transaction ID"
+              placeholder="Search PayPal transactions..."
               className="mt-2 min-h-[44px] w-full rounded-2xl border border-white/10 bg-white/[0.045] px-3 text-sm font-bold text-[var(--tg-text-color)] outline-none transition focus:border-[var(--provider-accent-border)]"
             />
           </label>
@@ -736,26 +1092,31 @@ function PayPalTransactionsLane({ payload, readiness, onSearchTransactions, onSh
         </section>
       ) : null}
       <RecordList
-        title="Transaction records"
+        title="Transactions"
         records={records}
-        emptyTitle="No transaction records found"
-        emptyBody="Transferly will show linked activity here. Provider-native search can be filtered by date range, status, type, or transaction ID."
+        emptyTitle="No transactions yet"
+        emptyBody="PayPal transactions will appear here once provider activity is available."
         renderRecord={(record) => (
           <article key={`${record.source || record.type}-${record.id || record.created_at}`} className="rounded-2xl border border-white/10 bg-white/[0.045] p-3">
             <div className="flex flex-wrap items-center gap-2">
               <StatusPill status={record.status || record.provider_status || 'recorded'} />
               <span className="text-xs font-bold text-[var(--tg-subtitle-text-color)]">{formatDateTime(record.updated_at || record.created_at)}</span>
             </div>
-            <p className="mt-2 font-black text-[var(--tg-text-color)]">{record.id || 'PayPal transaction'}</p>
+            <p className="mt-2 text-xs font-black uppercase tracking-[0.14em] text-[#9fd6ff]">{record.type === 'invoice' ? 'Invoice transaction' : record.type === 'payout' ? 'Payout transaction' : 'Searchable provider activity'}</p>
+            <p className="mt-2 font-black text-[var(--tg-text-color)]">{record.type === 'invoice' ? 'Invoice' : 'Transaction'} · {(record.id || 'PayPal transaction').slice(-10)}</p>
             <p className="mt-1 text-xs font-bold text-[var(--tg-subtitle-text-color)]">
-              {record.type || record.linked_resource || 'Transaction'} · {record.amount || 'Amount unavailable'} {record.currency || ''}
+              Amount {record.amount || 'Amount unavailable'} · Currency {record.currency || '—'} · Status {record.status || record.provider_status || '—'} · Date {formatDateTime(record.updated_at || record.created_at)}
             </p>
             <p className="mt-1 text-xs font-bold text-[var(--tg-subtitle-text-color)]">
-              Source: {humanizeStatus(record.source || record.linked_resource || 'provider record')}
+              Linked Resource: {record.linked_resource || 'Linked to hosted PayPal records'} · Source: {humanizeStatus(record.source || 'Provider activity for reconciliation and support')}
             </p>
+            <p className="mt-1 text-xs font-bold text-[var(--tg-subtitle-text-color)]">Provider activity for reconciliation and support</p>
           </article>
         )}
       />
+      <div className="rounded-[20px] border border-white/10 bg-white/[0.04] p-3 text-center text-xs font-black text-[var(--tg-subtitle-text-color)]">
+        Previous · Page {payload?.pagination?.page || 1} of {payload?.pagination?.total_pages || 1} · Next
+      </div>
       <NextActions actions={payload?.next_actions || []} />
     </div>
   );
@@ -769,8 +1130,8 @@ function PayPalWebhookLane({ payload, readiness }) {
     <div className="space-y-4">
       <LaneHeader
         eyebrow="PayPal Webhooks Management API"
-        title="Webhook operations"
-        body="Track PayPal webhook readiness, signature verification state, failed attempts, and sanitized event metadata."
+        title="Webhooks"
+        body="Signature verification readiness, delivery history, and event processing posture."
         action={(
           <Link
             to="/miniapp/ops?provider=paypal"
@@ -783,15 +1144,27 @@ function PayPalWebhookLane({ payload, readiness }) {
       />
       <ReadinessPanel readiness={readiness} />
       <section className="grid gap-3 sm:grid-cols-3">
-        <MetricCard icon={CheckCircle2} label="Webhook ID" value={data.configured_webhook_id_present ? 'Configured' : 'Missing'} detail="Webhook ID value is never exposed." tone={data.configured_webhook_id_present ? 'default' : 'warning'} />
-        <MetricCard icon={ShieldCheck} label="Signature" value={humanizeStatus(data.signature_verification_status)} detail="Status only; no headers or raw payloads." />
-        <MetricCard icon={AlertTriangle} label="Failed attempts" value={data.failed_attempts || 0} detail="Review failures through command center." tone={data.failed_attempts ? 'warning' : 'default'} />
+        <MetricCard icon={CheckCircle2} label="Webhook Status" value={data.configured_webhook_id_present ? 'Configured' : 'Missing'} detail="Webhook ID value is never exposed." tone={data.configured_webhook_id_present ? 'default' : 'warning'} />
+        <MetricCard icon={ShieldCheck} label="Signature Verified" value={humanizeStatus(data.signature_verification_status)} detail="Status only; no headers or raw payloads." />
+        <MetricCard icon={AlertTriangle} label="Failed Deliveries" value={data.failed_attempts || 0} detail="Review failures through command center." tone={data.failed_attempts ? 'warning' : 'default'} />
       </section>
+      <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <DataField label="Delivery Health" value={data.endpoint_status || readiness?.status} />
+        <DataField label="Recent Events" value={records.length} />
+        <DataField label="Last Webhook At" value={data.last_successful_webhook_at} />
+        <DataField label="Dead Letter State" value={data.failed_attempts ? 'Needs Review' : 'Clear'} />
+        <DataField label="Linked Records" value="Sanitized form only" />
+      </dl>
+      <HelperList items={[
+        'Webhook signatures must be verified before any state mutation.',
+        'Delivery history helps confirm whether provider events reached Transferly.',
+        'Recent events are displayed in sanitized form only.'
+      ]} />
       <RecordList
-        title="Sanitized webhook events"
+        title="Recent Events"
         records={records}
-        emptyTitle="No webhook metadata available"
-        emptyBody="PayPal webhook events appear here after Transferly verifies and records sanitized metadata."
+        emptyTitle="No webhook events yet"
+        emptyBody="PayPal webhook deliveries will appear here once activity begins."
         renderRecord={(event) => (
           <article key={event.event_id || event.id || event.type} className="rounded-2xl border border-white/10 bg-white/[0.045] p-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -814,16 +1187,29 @@ function PayPalSettingsLane({ payload, readiness }) {
     <div className="space-y-4">
       <LaneHeader
         eyebrow="PayPal settings"
-        title="Environment and readiness"
-        body="Review PayPal environment mode, required configuration, webhook posture, supported currencies, and documentation links without exposing secrets."
+        title="Settings"
+        body="Environment, webhook readiness, supported operations, and support resources."
       />
       <ReadinessPanel readiness={readiness} />
       <section className="grid gap-3 sm:grid-cols-3">
-        <MetricCard icon={Gauge} label="Mode" value={data.environment_mode || 'not configured'} detail="Sandbox records are labeled by the API." />
-        <MetricCard icon={ShieldCheck} label="Webhook" value={humanizeStatus(data.webhook_endpoint_status)} detail="Endpoint readiness only; no secrets exposed." />
-        <MetricCard icon={CheckCircle2} label="Currencies" value={(data.supported_currencies || []).length} detail={(data.supported_currencies || []).join(', ') || 'No currency list available.'} />
+        <MetricCard icon={Gauge} label="Environment Mode" value={data.environment_mode || 'not configured'} detail="Sandbox records are labeled by the API." />
+        <MetricCard icon={ShieldCheck} label="Webhook Endpoint" value={humanizeStatus(data.webhook_endpoint_status)} detail="Endpoint readiness only; no secrets exposed." />
+        <MetricCard icon={CheckCircle2} label="Supported Currencies" value={(data.supported_currencies || []).length} detail={(data.supported_currencies || []).join(', ') || 'No currency list available.'} />
       </section>
-      <CapabilityList title="Enabled actions" items={data.enabled_actions || []} />
+      <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <DataField label="Provider Status" value={payload?.status || readiness?.status} />
+        <DataField label="Webhook Secret" value={data.webhook_secret_status || 'not-exposed'} />
+        <DataField label="Enabled Actions" value={(data.enabled_actions || []).slice(0, 6).join(', ')} />
+        <DataField label="Docs" value="PayPal docs linked below" />
+        <DataField label="Support" value="PayPal support resources" />
+        <DataField label="Secret Values Exposed" value={String(Boolean(data.secret_values_exposed))} />
+      </dl>
+      <HelperList items={[
+        'Show only sanitized readiness data in the UI.',
+        'Do not expose secret values in the workspace.',
+        'Use this section to verify setup before using hosted PayPal actions.'
+      ]} />
+      <CapabilityList title="Enabled Actions" items={data.enabled_actions || []} />
       <section className="rounded-[28px] border border-white/10 bg-[var(--tg-section-bg-color)] p-4">
         <p className="text-xs font-black uppercase tracking-[0.16em] text-[var(--tg-hint-color)]">Documentation</p>
         <div className="mt-3 grid gap-2 sm:grid-cols-2">

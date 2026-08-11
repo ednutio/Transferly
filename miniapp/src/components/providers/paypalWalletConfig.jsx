@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 
 export const paypalWalletQuickAccessItems = [
-  { label: 'Business Tools', to: '/miniapp/services/paypal/overview', icon: Layers3 },
+  { label: 'Business Tools', to: '/miniapp/services/paypal', icon: Layers3 },
   { label: 'Invoicing', to: '/miniapp/services/paypal/invoices', icon: Receipt },
   { label: 'Request money', to: '/miniapp/services/paypal/mail', icon: CreditCard },
   { label: 'Send money', to: '/miniapp/services/paypal/payouts', icon: Send },
@@ -59,7 +59,7 @@ export const paypalWalletMailTasks = [
   {
     label: 'Open PayPal provider workspace',
     body: 'Review PayPal provider health, webhook events, invoices, payouts, and recovery actions.',
-    to: '/miniapp/services/paypal/overview',
+    to: '/miniapp/services/paypal',
     icon: ShieldCheck,
     badge: 'Ops'
   }
@@ -87,13 +87,13 @@ export const paypalWalletDeveloperTasks = [
 ];
 
 export const paypalWalletMenuItems = [
-  { label: 'Home', to: '/miniapp/services/paypal/overview', icon: Gauge },
+  { label: 'Home', to: '/miniapp/services/paypal', icon: Gauge },
   { label: 'Activity', to: '/miniapp/services/paypal/activity', icon: Activity, hasPanel: true },
   { label: 'Sales', to: '/miniapp/services/paypal/activity', icon: BarChart3, hasPanel: true },
   { label: 'Finance', to: '/miniapp/wallet?service=paypal', icon: WalletCards, hasPanel: true },
   { label: 'Operations', to: '/miniapp/services/paypal/settings', icon: ShieldCheck, hasPanel: true },
   { label: 'Pay & Get Paid', to: '/miniapp/services/paypal/payment-links', icon: Send, hasPanel: true },
-  { label: 'Business Tools', to: '/miniapp/services/paypal/overview', icon: Sparkles },
+  { label: 'Business Tools', to: '/miniapp/services/paypal', icon: Sparkles },
   { label: 'Developer', to: '/miniapp/services/paypal/developer', icon: ShieldCheck },
   { label: 'Profile', to: '/miniapp/profile', icon: UserRound },
   { label: 'Settings', to: '/miniapp/services/paypal/settings', icon: Settings },
@@ -114,7 +114,7 @@ export const paypalWalletMenuPanels = {
     { label: 'Reports', to: '/miniapp/analytics?provider=paypal&view=sales' }
   ],
   Finance: [
-    { label: 'Balance', to: '/miniapp/services/paypal/overview' },
+    { label: 'Balance', to: '/miniapp/services/paypal' },
     { label: 'Banks and cards', to: '/miniapp/wallet?service=paypal' },
     { label: 'Currencies', to: '/miniapp/ops?provider=paypal' }
   ],

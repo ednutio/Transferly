@@ -24,6 +24,7 @@ const adminProfile = {
 const invoiceRecord = {
   internal_invoice_id: 'inv_internal_1001',
   invoice_id: 'PAYPAL-INV-1001',
+  invoice_link: 'https://www.paypal.com/invoice/p/#PAYPAL-INV-1001',
   provider: 'paypal',
   status: 'SENT',
   summary: {
@@ -352,6 +353,62 @@ function buildProviderStatus(provider) {
   };
 }
 
+function buildPayPalWorkspaceEnvelope(resource = 'overview') {
+  const readiness = {
+    resource,
+    label: resource === 'transactions' ? 'Transaction Search API' : resource,
+    api_resource: `PayPal ${resource}`,
+    status: 'sandbox-ready',
+    implemented: true,
+    environment: 'sandbox',
+    required_env: ['PAYPAL_CLIENT_ID', 'PAYPAL_CLIENT_SECRET', 'PAYPAL_WEBHOOK_ID'],
+    missing_env: [],
+    supported_actions: ['readiness', 'health', 'recent activity', 'next actions'],
+    webhook_required: true
+  };
+  const records = resource === 'transactions'
+    ? [
+        { id: 'PAYPAL-TXN-1001', type: 'invoice', amount: '150.00', currency: 'USD', status: 'COMPLETED', linked_resource: 'transferly_invoice', source: 'paypal_transaction_search', created_at: '2026-05-10T12:00:00.000Z' },
+        { id: 'PAYPAL-PAYOUT-TXN-1002', type: 'payout', amount: '75.00', currency: 'USD', status: 'PENDING', linked_resource: 'transferly_payout', source: 'provider_activity', created_at: '2026-05-11T12:00:00.000Z' }
+      ]
+    : [];
+  return {
+    provider: 'paypal',
+    environment: 'sandbox',
+    status: 'sandbox-ready',
+    readiness,
+    data: {
+      identity: { slug: 'paypal', display_name: 'PayPal', status: 'live', environment: 'sandbox' },
+      readiness,
+      resources: [readiness],
+      records,
+      recent_invoices: [invoiceRecord],
+      recent_payouts: [payoutRecord],
+      recent_payments: records,
+      recent_webhook_events: webhookEvents.filter((event) => event.provider === 'paypal').slice(0, 2),
+      failed_or_pending_actions: [],
+      next_recommended_actions: [],
+      provider_health: buildProviderHealth('paypal'),
+      detail: { paypal_search_enabled: resource === 'transactions' },
+      source_of_truth: { transferly_ledger: 'Transferly internal ledger remains the source of truth for wallet balances and release decisions.' },
+      environment_mode: 'sandbox',
+      configured_webhook_id_present: true,
+      endpoint_status: 'configured',
+      signature_verification_status: 'recorded',
+      failed_attempts: 0,
+      last_successful_webhook_at: '2026-05-10T12:00:00.000Z',
+      webhook_endpoint_status: 'configured',
+      webhook_secret_status: 'not-exposed',
+      supported_currencies: ['USD', 'EUR', 'GBP', 'CAD', 'AUD'],
+      enabled_actions: ['Open Hosted Invoice', 'Request Payout', 'View Transactions'],
+      docs_links: [{ label: 'PayPal developer docs', url: 'https://developer.paypal.com/docs/' }],
+      secret_values_exposed: false
+    },
+    pagination: { page: 1, total_pages: 1, limit: 25, returned: records.length, has_next_page: false },
+    metadata: { secret_values_exposed: false }
+  };
+}
+
 function buildProviderPreflight(provider, operation) {
   const providerOperations = getMockProviderOperations(provider);
   const operationState = providerOperations[operation] || { status: 'setup', implemented: false };
@@ -610,6 +667,12 @@ async function mockTransferlyApi(page, options = {}) {
           provider,
           contract_version: '2026-06-provider-v1'
         });
+        return;
+      }
+
+      if (provider === 'paypal' && ['dashboard', 'overview', 'transactions', 'webhooks', 'settings', 'developer', 'invoices', 'payouts'].includes(rest)) {
+        const payload = buildPayPalWorkspaceEnvelope(rest === 'dashboard' ? 'overview' : rest);
+        await json(rest === 'dashboard' ? { data: payload.data, provider, contract_version: '2026-06-provider-v1' } : payload);
         return;
       }
 
@@ -1328,11 +1391,10 @@ test('mini app service catalog routes tiles into native service detail screens',
   await page.goto('/miniapp/services');
   await page.getByRole('link', { name: /PayPal Open workspace/i }).first().click();
 
-  await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/overview$/);
-  await expectProviderWorkspace(page, 'PayPal');
-  await expect(page.locator('a[href="/miniapp/services/paypal/invoices"]').first()).toBeVisible();
-  await expect(page.locator('a[href="/miniapp/services/paypal/payouts"]').first()).toBeVisible();
-  await expect(page.locator('a[href="/miniapp/services/paypal/developer"]').first()).toBeVisible();
+  await expect(page).toHaveURL(/\/miniapp\/services\/paypal$/);
+  await expect(page.getByText('Available balance')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Quick access' })).toBeVisible();
+  await expect(page.getByText('Sandbox operations')).toBeVisible();
 });
 
 test('legacy PayPal replica routes fail closed into the provider workspace', async ({ page }) => {
@@ -1352,7 +1414,7 @@ test('legacy PayPal replica routes fail closed into the provider workspace', asy
 
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/settings$/);
   await expectProviderWorkspace(page, 'PayPal');
-  await expect(page.getByText('PayPal settings')).toBeVisible();
+  await expect(page.locator('section').filter({ hasText: 'Environment, webhook readiness, supported operations, and support resources.' }).getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
 });
 
 test('mini app service detail handles missing service slugs', async ({ page }) => {
@@ -2318,22 +2380,17 @@ test('provider-first routes and legacy redirects land in provider workspaces', a
   await mockTransferlyApi(page);
 
   await page.goto('/miniapp/services/paypal');
-  await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/overview$/);
-  await expectProviderWorkspace(page, 'PayPal');
-  await expect(page.getByRole('region', { name: 'PayPal brand resources' })).toBeVisible();
-  await expect(page.getByRole('link', { name: /PayPal media resources/i })).toHaveAttribute(
-    'href',
-    'https://newsroom.paypal-corp.com/media-resources'
-  );
-  await expect(page.getByText('Transferly shell stays primary')).toBeVisible();
+  await expect(page).toHaveURL(/\/miniapp\/services\/paypal$/);
+  await expect(page.getByText('Available balance')).toBeVisible();
+  await expect(page.getByText('Sandbox operations')).toBeVisible();
 
   await page.goto('/services/paypal?view=invoices&status=sent');
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/invoices\?status=sent$/);
-  await expect(page.getByRole('heading', { name: 'Invoice lane' })).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('section').filter({ hasText: 'PayPal invoice collection, hosted payment link access, reminders, QR generation, and status refresh.' }).getByRole('heading', { name: 'Invoices', exact: true })).toBeVisible({ timeout: 10000 });
 
-  await page.goto('/services/paypal?view=payouts');
+  await page.goto('/miniapp/services/paypal/payouts');
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/payouts$/);
-  await expect(page.getByRole('heading', { name: 'Payout lane' })).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('section').filter({ hasText: 'PayPal payout batch creation, preview, retry-safe submission, batch tracking, and status review.' }).getByRole('heading', { name: 'Payouts', exact: true })).toBeVisible({ timeout: 10000 });
 
   await page.goto('/miniapp/invoices?provider=stripe&status=paid');
   await expect(page).toHaveURL(/\/miniapp\/services\/stripe\/payments\?status=paid$/);
@@ -2344,13 +2401,37 @@ test('provider-first routes and legacy redirects land in provider workspaces', a
   await expectProviderWorkspace(page, 'Crypto Commerce');
 });
 
+test('PayPal console overview uses hosted-console sections and copy', async ({ page }) => {
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page);
+
+  await page.goto('/miniapp/services/paypal/overview');
+
+  await expect(page.locator('section').filter({ hasText: 'Environment, webhook readiness, supported operations, and support resources.' }).getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  await expect(page.getByText('Hosted PayPal workspace inside Transferly')).toBeVisible();
+  await expect(page.getByText('Invoices, payouts, transactions, webhooks, and readiness in one view')).toBeVisible();
+  await expect(page.getByText('Create, send, refresh, and track hosted PayPal invoices.')).toBeVisible();
+  await expect(page.getByText('Submit payout batches, track status, and review payout readiness.')).toBeVisible();
+  const quickActions = page.locator('#paypal-quick-actions');
+  await expect(quickActions.getByRole('link', { name: /Open Hosted Invoice/i })).toBeVisible();
+  await expect(quickActions.getByRole('link', { name: /Request Payout/i })).toBeVisible();
+  await expect(page.getByText('The hosted invoice link comes from PayPal’s invoice resource.')).toBeVisible();
+  await expect(page.getByText('Webhook signatures must be verified before any state mutation.')).toBeVisible();
+  await expect(page.getByText('Transferly ledger remains the source of truth for internal balances.')).toBeVisible();
+
+  await page.goto('/miniapp/services/paypal/transactions');
+  await expect(page.locator('section').filter({ hasText: 'Search invoices, payouts, and provider transactions in one PayPal workspace view.' }).getByRole('heading', { name: 'Transactions' })).toBeVisible();
+  await expect(page.getByPlaceholder('Search PayPal transactions...')).toBeVisible();
+  await expect(page.getByText('Page 1 of 1')).toBeVisible();
+});
+
 test('legacy PayPal invoice launcher opens the PayPal provider invoice lane', async ({ page }) => {
   await primeMiniAppUi(page);
   await mockTransferlyApi(page);
   await page.goto('/services/paypal?view=invoices');
 
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/invoices/);
-  await expect(page.getByRole('heading', { name: 'Invoice lane' })).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('section').filter({ hasText: 'PayPal invoice collection, hosted payment link access, reminders, QR generation, and status refresh.' }).getByRole('heading', { name: 'Invoices', exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText('Available invoice actions')).toBeVisible();
   await expect(page.getByText('INV-1001', { exact: true })).toBeVisible();
 });
@@ -2361,7 +2442,7 @@ test('legacy PayPal payout launcher opens the PayPal provider payout lane', asyn
   await page.goto('/services/paypal?view=payouts');
 
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/payouts/);
-  await expect(page.getByRole('heading', { name: 'Payout lane' })).toBeVisible({ timeout: 10000 });
+  await expect(page.locator('section').filter({ hasText: 'PayPal payout batch creation, preview, retry-safe submission, batch tracking, and status review.' }).getByRole('heading', { name: 'Payouts', exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText('Available payout actions')).toBeVisible();
   await expect(page.getByText('Review', { exact: true })).toBeVisible();
 });

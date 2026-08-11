@@ -92,7 +92,7 @@ const commands = [
     title: 'PayPal overview',
     description: 'Open the PayPal provider workspace overview.',
     group: 'Providers',
-    path: '/miniapp/services/paypal/overview',
+    path: '/miniapp/services/paypal',
     icon: CreditCard,
     keywords: ['paypal', 'provider']
   },

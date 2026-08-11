@@ -13,7 +13,9 @@ function PayPalTransactionItem({ item }) {
   const currency = item.amount?.currency_code ?? item.gross_amount?.currency_code ?? item.currency ?? '';
   const status = item.status || item.transaction_status || item.payment_status || 'unknown';
   const type = item.type || (item.invoice_id ? 'invoice' : 'transaction');
-  const date = item.create_time || item.transaction_updated_date || item.updated_time;
+  const date = item.create_time || item.transaction_updated_date || item.updated_time || item.created_at;
+  const linkedResource = item.linked_resource || (type === 'invoice' ? 'Linked to hosted PayPal records' : 'Provider activity for reconciliation and support');
+  const source = item.source || 'Searchable provider activity';
 
   return (
     <article
@@ -30,10 +32,14 @@ function PayPalTransactionItem({ item }) {
           </p>
           <StatusBadge status={status} />
         </div>
-        <p className="mt-1 text-xs font-bold text-[var(--miniapp-text-muted)]">
-          {amount !== '—' ? `${amount}${currency ? ` ${currency}` : ''}` : '—'}
-          {date ? ` · ${new Date(date).toLocaleDateString()}` : ''}
-        </p>
+        <dl className="mt-2 grid gap-2 text-xs font-bold text-[var(--miniapp-text-muted)] sm:grid-cols-2">
+          <div><dt className="font-black text-[var(--miniapp-text-primary)]">Amount</dt><dd>{amount}</dd></div>
+          <div><dt className="font-black text-[var(--miniapp-text-primary)]">Currency</dt><dd>{currency || '—'}</dd></div>
+          <div><dt className="font-black text-[var(--miniapp-text-primary)]">Date</dt><dd>{date ? new Date(date).toLocaleDateString() : '—'}</dd></div>
+          <div><dt className="font-black text-[var(--miniapp-text-primary)]">Linked Resource</dt><dd>{linkedResource}</dd></div>
+          <div className="sm:col-span-2"><dt className="font-black text-[var(--miniapp-text-primary)]">Source</dt><dd>{source}</dd></div>
+        </dl>
+        <p className="mt-2 text-xs font-black text-[#0070e0]">Provider activity for reconciliation and support</p>
       </div>
     </article>
   );
@@ -51,6 +57,12 @@ export default function PayPalTransactions({ manifest, transactions, pagination,
       renderItem={(item, index) => (
         <PayPalTransactionItem key={item.id || item.transaction_id || index} item={item} />
       )}
-    />
+    >
+      <section className="rounded-[22px] border border-[var(--miniapp-border-color)] bg-[var(--miniapp-secondary-surface)] p-4">
+        <h2 className="text-lg font-black text-[var(--miniapp-text-primary)]">Transactions</h2>
+        <p className="mt-2 text-sm font-semibold text-[var(--miniapp-text-muted)]">Search invoices, payouts, and provider transactions in one PayPal workspace view.</p>
+        <p className="mt-3 text-xs font-black text-[#0070e0]">Previous · Page {pagination?.page || 1} of {pagination?.total_pages || Math.max(1, Math.ceil((pagination?.total || 1) / (pagination?.page_size || 1)))} · Next</p>
+      </section>
+    </ProviderTransactions>
   );
 }

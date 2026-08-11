@@ -297,7 +297,7 @@ const defaultScreenOptions = [
   { id: 'home', label: 'Command', to: '/miniapp', icon: Gauge },
   { id: 'services', label: 'Services', to: '/miniapp/services', icon: Sparkles },
   { id: 'studio', label: 'Studio', to: '/miniapp/studio', icon: Zap },
-  { id: 'paypal', label: 'PayPal', to: '/miniapp/services/paypal/overview', icon: FileText },
+  { id: 'paypal', label: 'PayPal', to: '/miniapp/services/paypal', icon: FileText },
   { id: 'stripe', label: 'Stripe', to: '/miniapp/services/stripe/overview', icon: CreditCard },
   { id: 'analytics', label: 'Metrics', to: '/miniapp/analytics', icon: BarChart3 },
   { id: 'vault', label: 'Vault', to: '/miniapp/vault', icon: History },
@@ -653,7 +653,7 @@ function ProviderDock() {
         {providerHighlights.map((provider) => (
           <Link
             key={provider.slug}
-            to={getProviderWorkspaceRoute(provider.slug)}
+            to={provider.slug === 'paypal' ? '/miniapp/services/paypal' : getProviderWorkspaceRoute(provider.slug)}
             onMouseEnter={prefetchProviderWorkspace}
             onFocus={prefetchProviderWorkspace}
             className="rounded-[24px] bg-[var(--tg-secondary-bg-color)] p-4 transition active:scale-[0.99]"
@@ -725,6 +725,12 @@ function getMiniAppServiceTarget(service) {
     return '/miniapp/services';
   }
 
+  // PayPal's hosted sandbox-style account surface is the service landing page.
+  // Operational provider lanes remain available from its in-page actions.
+  if (service.slug === 'paypal') {
+    return '/miniapp/services/paypal';
+  }
+
   if (isServiceAvailable(service) && isProviderManifestSlug(service.slug)) {
     return getProviderWorkspaceRoute(service.slug);
   }
@@ -735,6 +741,10 @@ function getMiniAppServiceTarget(service) {
 function getMiniAppLaunchTarget(service) {
   if (!service) {
     return '/miniapp/services';
+  }
+
+  if (service.slug === 'paypal') {
+    return '/miniapp/services/paypal';
   }
 
   if (!isServiceLaunchable(service)) {
@@ -1614,7 +1624,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
     <div className="min-h-screen bg-white text-[#0c0c0d]">
       <header className="sticky top-0 z-40 border-b border-[#d6d9dc] bg-white">
         <div className="mx-auto flex h-[76px] max-w-[1180px] items-center justify-between gap-4 px-4 sm:px-6">
-          <Link to="/miniapp/services/paypal/overview" className="flex items-center gap-4 text-[#001c64]" aria-label="PayPal home page">
+          <Link to="/miniapp/services/paypal" className="flex items-center gap-4 text-[#001c64]" aria-label="PayPal home page">
             <ServiceLogo service={service} size="md" />
             <span className="hidden h-7 w-px bg-[#d6d9dc] sm:block" aria-hidden="true" />
             <span className="text-[22px] font-bold text-[#2c2e2f]">Business Account</span>
@@ -4288,7 +4298,8 @@ export default function MiniAppPage() {
       activeSection === 'services' &&
       activeServiceSlug &&
       isProviderManifestSlug(activeServiceSlug) &&
-      !activeProviderLane
+      !activeProviderLane &&
+      activeServiceSlug !== 'paypal'
     ) {
       navigate(`${getProviderWorkspaceRoute(activeServiceSlug)}${location.search}`, { replace: true });
       return;

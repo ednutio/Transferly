@@ -12,6 +12,7 @@ const {
   getProviderDisputesController,
   getProviderHealthController,
   getProviderLaneController,
+  getProviderOverviewController,
   getProviderOrdersController,
   getProviderPaymentsController,
   getProviderReadinessController,
@@ -43,6 +44,7 @@ router.get('/:provider', asyncHandler(getProviderController));
 router.get('/:provider/readiness', asyncHandler(getProviderReadinessController));
 router.get('/:provider/health', asyncHandler(getProviderHealthController));
 router.get('/:provider/status', asyncHandler(getProviderStatusController));
+router.get('/:provider/overview', asyncHandler(getProviderOverviewController));
 router.get('/:provider/dashboard', asyncHandler(getProviderDashboardController));
 router.get('/:provider/actions/:operation/preflight', asyncHandler(preflightProviderActionController));
 router.get('/:provider/lanes', asyncHandler(listProviderLanesController));

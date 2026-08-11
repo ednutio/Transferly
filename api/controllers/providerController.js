@@ -152,6 +152,10 @@ async function getProviderStatusController(request, response) {
   });
 }
 
+async function getProviderOverviewController(request, response) {
+  await getPayPalWorkspaceResourceResponse(request, response, 'overview');
+}
+
 async function getProviderDashboardController(request, response) {
   const { provider } = parseProviderParams(request);
   const dashboard = await providerDashboardService.getProviderDashboard({
@@ -449,6 +453,7 @@ module.exports = {
   getProviderDisputesController,
   getProviderHealthController,
   getProviderLaneController,
+  getProviderOverviewController,
   getProviderOrdersController,
   getProviderPaymentsController,
   getProviderReadinessController,
