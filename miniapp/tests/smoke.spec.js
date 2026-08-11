@@ -384,6 +384,21 @@ function buildPayPalWorkspaceEnvelope(resource = 'overview') {
       records,
       recent_invoices: [invoiceRecord],
       recent_payouts: [payoutRecord],
+      recent_activity: {
+        status: 'live',
+        items: [
+          {
+            id: 'PAYPAL-ACTIVITY-1001',
+            type: 'invoice',
+            label: 'Sandbox consulting invoice',
+            status: 'SENT',
+            amount: '150.00',
+            currency: 'USD',
+            created_at: '2026-05-10T12:00:00.000Z'
+          }
+        ],
+        pagination: { page_size: 25, has_next_page: false }
+      },
       recent_payments: records,
       recent_webhook_events: webhookEvents.filter((event) => event.provider === 'paypal').slice(0, 2),
       failed_or_pending_actions: [],
@@ -706,8 +721,19 @@ async function mockTransferlyApi(page, options = {}) {
       }
 
       if (rest === 'activity') {
+        const cursor = url.searchParams.get('cursor');
         await json({
-          data: buildProviderActivity(provider),
+          data: buildProviderActivity(provider).map((entry) => ({
+            ...entry,
+            id: cursor ? `${entry.id}_next` : entry.id,
+            label: cursor ? `${providerDisplayNames[provider] || provider} invoice sync, page 2` : entry.label
+          })),
+          pagination: {
+            cursor,
+            next_cursor: cursor ? null : 'activity-page-2',
+            has_next_page: !cursor,
+            returned: 1
+          },
           provider,
           contract_version: '2026-06-provider-v1'
         });
@@ -1392,9 +1418,9 @@ test('mini app service catalog routes tiles into native service detail screens',
   await page.getByRole('link', { name: /PayPal Open workspace/i }).first().click();
 
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal$/);
-  await expect(page.getByText('Available balance')).toBeVisible();
+  await expect(page.getByText('PayPal provider balance')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Quick access' })).toBeVisible();
-  await expect(page.getByText('Sandbox operations')).toBeVisible();
+  await expect(page.getByText('Sandbox operations', { exact: true })).toBeVisible();
 });
 
 test('legacy PayPal replica routes fail closed into the provider workspace', async ({ page }) => {
@@ -2381,8 +2407,8 @@ test('provider-first routes and legacy redirects land in provider workspaces', a
 
   await page.goto('/miniapp/services/paypal');
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal$/);
-  await expect(page.getByText('Available balance')).toBeVisible();
-  await expect(page.getByText('Sandbox operations')).toBeVisible();
+  await expect(page.getByText('PayPal provider balance')).toBeVisible();
+  await expect(page.getByText('Sandbox operations', { exact: true })).toBeVisible();
 
   await page.goto('/services/paypal?view=invoices&status=sent');
   await expect(page).toHaveURL(/\/miniapp\/services\/paypal\/invoices\?status=sent$/);
@@ -2399,6 +2425,76 @@ test('provider-first routes and legacy redirects land in provider workspaces', a
   await page.goto('/miniapp/payouts?provider=crypto');
   await expect(page).toHaveURL(/\/miniapp\/services\/crypto\/send$/);
   await expectProviderWorkspace(page, 'Crypto Commerce');
+});
+
+test('main PayPal sandbox dashboard renders live data and filters activity', async ({ page }) => {
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page);
+
+  await page.goto('/miniapp/services/paypal');
+
+  await expect(page.getByRole('status')).toContainText('Live PayPal sandbox snapshot');
+  await expect(page.getByText('Unavailable')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Sandbox consulting invoice' })).toBeVisible();
+  await expect(page.getByText('Recorded invoice volume')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Request money' })).toHaveAttribute('href', '/miniapp/services/paypal/invoices?action=create');
+  await expect(page.getByRole('link', { name: 'Store Sync' })).toHaveAttribute('href', '/miniapp/services/paypal/transactions');
+
+  await page.getByPlaceholder('Search PayPal activity').fill('does-not-match');
+  await expect(page.getByText('No PayPal activity matches this view.')).toBeVisible();
+  await page.getByPlaceholder('Search PayPal activity').fill('');
+  await expect(page.getByRole('cell', { name: 'Sandbox consulting invoice' })).toBeVisible();
+
+  await page.getByRole('group', { name: 'Activity filters' }).getByRole('button', { name: 'Invoices', exact: true }).click();
+  await expect(page.getByRole('cell', { name: 'PayPal invoice sync' })).toBeVisible();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('cell', { name: 'PayPal invoice sync, page 2' })).toBeVisible();
+  await page.getByRole('button', { name: 'Previous' }).click();
+  await expect(page.getByRole('cell', { name: 'PayPal invoice sync' })).toBeVisible();
+});
+
+test('main PayPal sandbox dashboard exposes safe retry state when the API fails', async ({ page }) => {
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page, {
+    providerFailures: {
+      'GET /api/providers/paypal/dashboard': {
+        status: 503,
+        message: 'PayPal sandbox dashboard is temporarily unavailable.',
+        code: 'PAYPAL_DASHBOARD_UNAVAILABLE'
+      }
+    }
+  });
+
+  await page.goto('/miniapp/services/paypal');
+
+  await expect(page.getByRole('alert', { name: 'PayPal dashboard status' })).toContainText('PayPal sandbox data is unavailable');
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+  await expect(page.getByText('PAYPAL_DASHBOARD_UNAVAILABLE')).toHaveCount(0);
+});
+
+test('main PayPal sandbox dashboard remains usable on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await primeMiniAppUi(page);
+  await mockTransferlyApi(page);
+
+  await page.goto('/miniapp/services/paypal');
+
+  await expect(page.getByText('Sandbox operations', { exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder('Search PayPal activity')).toBeVisible();
+  await expect(page.getByLabel('PayPal activity cards')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Manage money' }).click();
+  const moneySheet = page.getByRole('dialog', { name: 'Manage sandbox money' });
+  await expect(moneySheet).toBeVisible();
+  await expect(moneySheet.getByRole('button', { name: 'Open Invoices sandbox flow' })).toBeVisible();
+  await moneySheet.getByRole('button', { name: 'Open Invoices sandbox flow' }).click();
+  await expect(moneySheet).toBeHidden();
+  await expect(page.getByRole('tab', { name: 'Invoices', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('heading', { name: 'Invoicing' })).toBeVisible();
+
+  await page.getByLabel('PayPal activity cards').getByRole('button', { name: 'View Invoice Sandbox consulting invoice' }).click();
+  await expect(page.getByRole('heading', { name: 'Invoice Sandbox consulting invoice' })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
 });
 
 test('PayPal console overview uses hosted-console sections and copy', async ({ page }) => {

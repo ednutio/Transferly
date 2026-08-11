@@ -59,6 +59,7 @@ const SecuritySection = lazy(() => import('../components/MiniAppFinanceSuite').t
 
 // Loading fallbacks
 import LoadingFallback from '../components/ui/LoadingFallback';
+import { BottomSheet } from '../components/ui';
 
 // Prefetch helpers: dynamically import chunks on demand (hover or programmatic prefetch)
 let _financePrefetched = false;
@@ -128,6 +129,7 @@ import {
   isServiceAvailable,
   isServiceLaunchable
 } from '../lib/serviceCatalogueContract';
+import { getProviderDashboard, getProviderResource } from '../lib/api';
 import {
   getProviderWorkspaceRoute,
   isProviderLaneSupported,
@@ -136,7 +138,6 @@ import {
 import {
   paypalOperationTabs,
   paypalSendNavigationTabs,
-  paypalWalletActivityRows,
   paypalWalletCreateItems,
   paypalWalletDeveloperTasks,
   paypalWalletFooterLinks,
@@ -144,11 +145,9 @@ import {
   paypalWalletMailTasks,
   paypalWalletMenuItems,
   paypalWalletMenuPanels,
-  paypalWalletPerformanceCards,
   paypalWalletQuickAccessItems
 } from '../components/providers/paypalWalletConfig';
 import {
-  paypalSandboxApiChecks,
   paypalSandboxInvoices,
   paypalSandboxPayoutBatches,
   paypalSandboxPayoutFaqs,
@@ -1236,6 +1235,86 @@ function ServicesSection() {
   );
 }
 
+function unwrapProviderDashboard(payload) {
+  return payload?.data || payload || {};
+}
+
+function readProviderSectionItems(section) {
+  if (Array.isArray(section)) {
+    return section;
+  }
+
+  return Array.isArray(section?.items) ? section.items : [];
+}
+
+function formatLiveAmount(amount, currency) {
+  if (amount === undefined || amount === null || amount === '') {
+    return '—';
+  }
+
+  const numericAmount = Number(amount);
+  const normalizedCurrency = String(currency || '').toUpperCase();
+  if (!Number.isFinite(numericAmount)) {
+    return normalizedCurrency ? `${amount} ${normalizedCurrency}` : String(amount);
+  }
+
+  return normalizedCurrency
+    ? formatPayPalCurrency(numericAmount, normalizedCurrency)
+    : numericAmount.toFixed(2);
+}
+
+function normalizePayPalDashboardActivity(entry, index) {
+  const type = String(entry?.type || entry?.resource_type || 'activity').toLowerCase();
+  const label = entry?.label || entry?.data?.summary?.description || entry?.data?.summary?.recipient_email || type;
+  const date = entry?.updated_at || entry?.created_at || entry?.data?.summary?.updated_at || entry?.data?.summary?.created_at;
+  const status = String(entry?.status || 'Recorded')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+
+  return {
+    id: entry?.id || entry?.resource_id || `${type}-${index}`,
+    date: date ? new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date)) : 'Date unavailable',
+    type: type === 'invoice' ? 'Invoice' : type === 'payout' ? 'Payout' : 'Provider activity',
+    name: label,
+    amount: formatLiveAmount(entry?.amount || entry?.data?.summary?.amount, entry?.currency || entry?.data?.summary?.currency),
+    status,
+    category: type,
+    note: entry?.data?.summary?.description || 'Provider activity loaded from Transferly records.',
+    raw: entry
+  };
+}
+
+function readPayPalBalance(dashboard) {
+  const balanceSection = dashboard?.balances;
+  const balance = balanceSection?.data || balanceSection || null;
+  const available = Array.isArray(balance?.available) ? balance.available[0] : null;
+
+  if (available) {
+    return {
+      amount: available.amount,
+      currency: available.currency,
+      status: balanceSection?.status || 'live',
+      detail: balanceSection?.message || 'Provider balance snapshot loaded.'
+    };
+  }
+
+  if (balance?.available_balance_cents !== undefined) {
+    return {
+      amount: Number(balance.available_balance_cents) / 100,
+      currency: balance.currency,
+      status: balanceSection?.status || 'live',
+      detail: balanceSection?.message || 'Provider balance snapshot loaded.'
+    };
+  }
+
+  return {
+    amount: null,
+    currency: '',
+    status: balanceSection?.status || 'unavailable',
+    detail: balanceSection?.message || 'PayPal provider balance is not available through this workspace yet.'
+  };
+}
+
 function MiniAppPayPalWalletServicePage({ service }) {
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1243,14 +1322,21 @@ function MiniAppPayPalWalletServicePage({ service }) {
   const [moneyMenuOpen, setMoneyMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [activeMenuPanel, setActiveMenuPanel] = useState('');
-  const [performanceStatus, setPerformanceStatus] = useState('error');
+  const [paypalDashboardState, setPayPalDashboardState] = useState({ loading: true, error: '', data: null });
+  const [paypalDashboardReloadKey, setPayPalDashboardReloadKey] = useState(0);
   const [activityFilter, setActivityFilter] = useState('all');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityCursor, setActivityCursor] = useState(null);
+  const [activityCursorHistory, setActivityCursorHistory] = useState([]);
+  const [activityReloadKey, setActivityReloadKey] = useState(0);
+  const [activityPageState, setActivityPageState] = useState({ loading: false, error: '', data: null, pagination: null });
   const [selectedActivity, setSelectedActivity] = useState(null);
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [paymentLinkForm, setPaymentLinkForm] = useState({ name: '', price: '', currency: 'USD' });
   const [paymentLinkErrors, setPaymentLinkErrors] = useState({});
   const [paymentLinkStatus, setPaymentLinkStatus] = useState('idle');
   const [paypalOperationsTab, setPaypalOperationsTab] = useState('send');
+  const [mobileMoneySheetOpen, setMobileMoneySheetOpen] = useState(false);
   const [sendPaymentForm, setSendPaymentForm] = useState({
     recipientEmail: 'sb-buyer@personal.paypal.com',
     amount: '125.00',
@@ -1285,6 +1371,8 @@ function MiniAppPayPalWalletServicePage({ service }) {
   const menuRef = useRef(null);
   const quickAccessRef = useRef(null);
   const performanceRef = useRef(null);
+  const activityRef = useRef(null);
+  const sandboxOperationsRef = useRef(null);
   const retryTimerRef = useRef(null);
   const paymentTimerRef = useRef(null);
   const recipientLookupTimerRef = useRef(null);
@@ -1303,11 +1391,48 @@ function MiniAppPayPalWalletServicePage({ service }) {
     mail: 'Mail tools',
     settings: 'Account settings'
   }[paypalSubpage] || 'Account overview';
-  const activityRows = useMemo(() => (
-    activityFilter === 'all'
-      ? paypalWalletActivityRows
-      : paypalWalletActivityRows.filter((row) => row.category === activityFilter)
-  ), [activityFilter]);
+  const paypalDashboard = paypalDashboardState.data || {};
+  const activityLoading = paypalDashboardState.loading || activityPageState.loading;
+  const paypalBalance = useMemo(() => readPayPalBalance(paypalDashboard), [paypalDashboard]);
+  const liveActivityRows = useMemo(() => {
+    const entries = activityPageState.data === null
+      ? readProviderSectionItems(paypalDashboard.recent_activity)
+      : readProviderSectionItems(activityPageState.data);
+    return entries.map(normalizePayPalDashboardActivity);
+  }, [activityPageState.data, paypalDashboard.recent_activity]);
+  const activityRows = useMemo(() => {
+    const query = activitySearch.trim().toLowerCase();
+    return liveActivityRows.filter((row) => {
+      const matchesType = activityFilter === 'all' || row.category === activityFilter;
+      const matchesSearch = !query || [row.id, row.type, row.name, row.status, row.amount, row.note]
+        .some((value) => String(value || '').toLowerCase().includes(query));
+      return matchesType && matchesSearch;
+    });
+  }, [activityFilter, activitySearch, liveActivityRows]);
+  const liveInvoices = useMemo(() => readProviderSectionItems(paypalDashboard.recent_invoices), [paypalDashboard.recent_invoices]);
+  const livePayouts = useMemo(() => readProviderSectionItems(paypalDashboard.recent_payouts), [paypalDashboard.recent_payouts]);
+  const liveWebhookStatus = paypalDashboard.webhook_status || {};
+  const performanceCards = useMemo(() => {
+    const invoiceVolume = liveInvoices.reduce((total, invoice) => total + Number(invoice?.summary?.amount || invoice?.amount || 0), 0);
+    const uniqueCustomers = new Set(liveInvoices.map((invoice) => invoice?.summary?.recipient_email).filter(Boolean)).size;
+    return [
+      { label: 'Recorded invoice volume', value: formatLiveAmount(invoiceVolume, liveInvoices[0]?.summary?.currency || 'USD'), detail: `${liveInvoices.length} recent invoice record(s)`, to: '/miniapp/services/paypal/invoices' },
+      { label: 'Recent invoices', value: String(liveInvoices.length), detail: 'Loaded from Transferly records', to: '/miniapp/services/paypal/invoices' },
+      { label: 'Known customers', value: String(uniqueCustomers), detail: 'Unique invoice recipients in this snapshot', to: '/miniapp/clients?provider=paypal' },
+      { label: 'Recent payouts', value: String(livePayouts.length), detail: 'Loaded from Transferly records', to: '/miniapp/services/paypal/payouts' }
+    ];
+  }, [liveInvoices, livePayouts]);
+  const readinessChecks = useMemo(() => {
+    const health = paypalDashboard.health || paypalDashboard.provider_health || {};
+    const readiness = paypalDashboard.readiness || {};
+    const settings = paypalDashboard.settings || {};
+    return [
+      { label: 'Provider health', status: health.status || 'unknown', detail: health.message || 'PayPal provider health status is being monitored.' },
+      { label: 'Environment', status: settings.environment_mode || 'sandbox', detail: 'This page is restricted to sandbox/test operations.' },
+      { label: 'Webhooks', status: liveWebhookStatus.endpoint_status || settings.webhook_endpoint_status || 'unknown', detail: liveWebhookStatus.message || 'Webhook delivery and signature readiness.' },
+      { label: 'Configuration', status: readiness.ready ? 'ready' : settings.status || 'needs-review', detail: settings.missing_env?.length ? `Missing: ${settings.missing_env.join(', ')}` : 'Required configuration is represented without exposing secret values.' }
+    ];
+  }, [liveWebhookStatus, paypalDashboard.health, paypalDashboard.readiness, paypalDashboard.settings]);
   const paypalMailMode = useMemo(() => {
     const params = new URLSearchParams(location.search);
     return params.get('mode') || 'custom-mail';
@@ -1343,6 +1468,73 @@ function MiniAppPayPalWalletServicePage({ service }) {
     });
   }, [transactionFilter, transactionSearch]);
   const invoiceBuilderTotal = Number(invoiceBuilderForm.quantity || 0) * Number(invoiceBuilderForm.price || 0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPayPalDashboardState((current) => ({ ...current, loading: true, error: '' }));
+
+    getProviderDashboard('paypal')
+      .then((payload) => {
+        if (!cancelled) {
+          setPayPalDashboardState({ loading: false, error: '', data: unwrapProviderDashboard(payload) });
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setPayPalDashboardState({
+            loading: false,
+            error: error?.message || 'PayPal sandbox data could not be loaded.',
+            data: null
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [paypalDashboardReloadKey]);
+
+  useEffect(() => {
+    const shouldLoadActivityPage = activityFilter !== 'all' || Boolean(activitySearch.trim()) || Boolean(activityCursor);
+    if (!shouldLoadActivityPage) {
+      setActivityPageState({ loading: false, error: '', data: null, pagination: null });
+      return undefined;
+    }
+
+    let cancelled = false;
+    const debounceTimer = window.setTimeout(() => {
+      setActivityPageState((current) => ({ ...current, loading: true, error: '' }));
+      getProviderResource('paypal', 'activity', {
+        type: activityFilter,
+        cursor: activityCursor || undefined,
+        limit: 25
+      })
+        .then((payload) => {
+          if (!cancelled) {
+            setActivityPageState({
+              loading: false,
+              error: '',
+              data: payload?.data || [],
+              pagination: payload?.pagination || null
+            });
+          }
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setActivityPageState((current) => ({
+              ...current,
+              loading: false,
+              error: error?.message || 'PayPal activity could not be loaded.'
+            }));
+          }
+        });
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(debounceTimer);
+    };
+  }, [activityCursor, activityFilter, activityReloadKey, activitySearch]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -1397,12 +1589,14 @@ function MiniAppPayPalWalletServicePage({ service }) {
     ref.current?.scrollBy({ left: direction * 260, behavior: 'smooth' });
   };
 
-  const retryPerformance = () => {
-    setPerformanceStatus('loading');
-    window.clearTimeout(retryTimerRef.current);
-    retryTimerRef.current = window.setTimeout(() => {
-      setPerformanceStatus('loaded');
-    }, 450);
+  const retryPayPalDashboard = () => {
+    setPayPalDashboardReloadKey((value) => value + 1);
+  };
+
+  const openSandboxOperation = (tab) => {
+    setPaypalOperationsTab(tab);
+    setMobileMoneySheetOpen(false);
+    window.requestAnimationFrame(() => sandboxOperationsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
 
   const updatePaymentLinkField = (field, value) => {
@@ -1825,16 +2019,51 @@ function MiniAppPayPalWalletServicePage({ service }) {
       </header>
 
       <main className="mx-auto max-w-[1180px] px-4 py-8 sm:px-6 lg:py-10">
+        <section
+          className={`mb-6 flex flex-wrap items-start justify-between gap-4 rounded-xl border p-4 ${paypalDashboardState.error ? 'border-[#f0c6bd] bg-[#fff7f5]' : 'border-[#b8d8fb] bg-[#eef6ff]'}`}
+          role={paypalDashboardState.error ? 'alert' : 'status'}
+          aria-label="PayPal dashboard status"
+          aria-live="polite"
+        >
+          <div className="flex items-start gap-3">
+            {paypalDashboardState.error ? <AlertCircle size={20} className="mt-0.5 shrink-0 text-[#8f2b0f]" /> : <ShieldCheck size={20} className="mt-0.5 shrink-0 text-[#0070e0]" />}
+            <div>
+              <p className="text-sm font-bold text-[#003087]">
+                {paypalDashboardState.loading ? 'Loading PayPal sandbox dashboard' : paypalDashboardState.error ? 'PayPal sandbox data is unavailable' : 'Live PayPal sandbox snapshot'}
+              </p>
+              <p className="mt-1 max-w-3xl text-xs font-semibold leading-5 text-[#687173]">
+                {paypalDashboardState.loading
+                  ? 'Loading provider activity, invoice, payout, webhook, and readiness data from Transferly.'
+                  : paypalDashboardState.error
+                    ? paypalDashboardState.error
+                    : 'Provider records are shown for sandbox operations. Transferly ledger data remains the source of truth for internal balances and release decisions.'}
+              </p>
+            </div>
+          </div>
+          {paypalDashboardState.error ? (
+            <button
+              type="button"
+              onClick={retryPayPalDashboard}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-[#0070e0] px-4 text-sm font-bold text-white transition hover:bg-[#003087]"
+            >
+              <RefreshCw size={15} />
+              Retry
+            </button>
+          ) : null}
+        </section>
         <section className="grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_360px]">
           <div className="w-full min-w-0 max-w-full overflow-hidden">
             <div className="relative w-full min-w-0 max-w-full">
               <div className="flex w-full min-w-0 flex-wrap items-start justify-between gap-5">
                 <div className="min-w-0">
                   <div className="flex items-end gap-3">
-                    <h1 className="text-[44px] font-bold leading-none text-[#0c0c0d] sm:text-[54px]">$5,000.00</h1>
-                    <p className="pb-1 text-2xl font-bold text-[#0c0c0d]">USD</p>
+                    <h1 className="text-[44px] font-bold leading-none text-[#0c0c0d] sm:text-[54px]">
+                      {paypalDashboardState.loading ? 'Loading…' : paypalBalance.amount === null ? 'Unavailable' : formatLiveAmount(paypalBalance.amount, paypalBalance.currency)}
+                    </h1>
+                    <p className="pb-1 text-2xl font-bold text-[#0c0c0d]">{paypalBalance.currency || '—'}</p>
                   </div>
-                  <p className="mt-3 text-[15px] font-semibold text-[#687173]">Available balance</p>
+                  <p className="mt-3 text-[15px] font-semibold text-[#687173]">PayPal provider balance</p>
+                  <p className="mt-1 max-w-xl text-xs font-semibold leading-5 text-[#687173]">{paypalBalance.detail}</p>
                   <p className="mt-2 inline-flex rounded-full bg-[#eef6ff] px-3 py-1 text-[12px] font-bold text-[#003087]">
                     {paypalSubpageTitle}
                   </p>
@@ -1843,8 +2072,18 @@ function MiniAppPayPalWalletServicePage({ service }) {
                 <div className="relative min-w-0">
                   <button
                     type="button"
+                    onClick={() => setMobileMoneySheetOpen(true)}
+                    className="inline-flex h-12 items-center gap-2 rounded-full border border-[#0070e0] px-5 text-[15px] font-bold text-[#0070e0] transition hover:bg-[#f5faff] active:scale-95 md:hidden"
+                    aria-haspopup="dialog"
+                    aria-expanded={mobileMoneySheetOpen}
+                  >
+                    Manage money
+                    <ChevronDown size={17} />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setMoneyMenuOpen((open) => !open)}
-                    className="inline-flex h-12 items-center gap-2 rounded-full border border-[#0070e0] px-5 text-[15px] font-bold text-[#0070e0] transition hover:bg-[#f5faff] active:scale-95"
+                    className="hidden h-12 items-center gap-2 rounded-full border border-[#0070e0] px-5 text-[15px] font-bold text-[#0070e0] transition hover:bg-[#f5faff] active:scale-95 md:inline-flex"
                     aria-expanded={moneyMenuOpen}
                   >
                     Manage money
@@ -1859,7 +2098,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
                       <Link to={providerTarget} className="block rounded-lg px-3 py-2 text-sm font-bold text-[#003087] hover:bg-[#f5f7fa]">
                         Manage currencies
                       </Link>
-                      <Link to="/miniapp/services/paypal/activity" className="block rounded-lg px-3 py-2 text-sm font-bold text-[#003087] hover:bg-[#f5f7fa]">
+                      <Link to="/miniapp/services/paypal/transactions" className="block rounded-lg px-3 py-2 text-sm font-bold text-[#003087] hover:bg-[#f5f7fa]">
                         View activity
                       </Link>
                     </div>
@@ -1913,7 +2152,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
               </div>
             </section>
 
-            <section className="mt-10 min-w-0">
+            <section ref={activityRef} className="mt-10 min-w-0">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-2xl font-bold text-[#0c0c0d]">Business Performance</h2>
@@ -1933,37 +2172,26 @@ function MiniAppPayPalWalletServicePage({ service }) {
                   <ArrowLeft size={17} />
                 </button>
                 <div ref={performanceRef} className="flex min-w-0 flex-1 gap-4 overflow-x-auto pb-3">
-                {paypalWalletPerformanceCards.map((card) => (
+                {performanceCards.map((card) => (
                     <article key={card.label} className="min-h-[154px] w-[230px] shrink-0 rounded-xl border border-[#e0e3e7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.06)]">
                       <Link to={card.to} className="text-sm font-bold leading-5 text-[#003087] hover:underline">
                         {card.label}
                       </Link>
-                      {performanceStatus === 'loaded' ? (
-                        <div className="mt-4">
-                          <p className="text-2xl font-bold text-[#0c0c0d]">{card.value}</p>
-                          <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#e8f8f0] px-2 py-1 text-[12px] font-bold text-[#137333]">
-                            <CheckCircle2 size={13} />
-                            {card.trend} from previous 30 days
-                          </p>
+                      {paypalDashboardState.loading ? (
+                        <div className="mt-4 animate-pulse space-y-2" aria-label="Loading performance metric">
+                          <div className="h-7 w-24 rounded bg-[#e6ebf0]" />
+                          <div className="h-4 w-36 rounded bg-[#e6ebf0]" />
+                        </div>
+                      ) : paypalDashboardState.error ? (
+                        <div className="mt-4 flex items-start gap-2 rounded-lg bg-[#fff7f5] p-3 text-[#8f2b0f]" role="alert">
+                          <AlertCircle size={17} className="mt-0.5 shrink-0" />
+                          <p className="text-[13px] font-semibold leading-5">Metric unavailable</p>
                         </div>
                       ) : (
-                        <>
-                          <div className="mt-4 flex items-start gap-2 rounded-lg bg-[#fff7f5] p-3 text-[#8f2b0f]" role="alert">
-                            <AlertCircle size={17} className="mt-0.5 shrink-0" />
-                            <p className="text-[13px] font-semibold leading-5">
-                              {performanceStatus === 'loading' ? 'Refreshing performance data...' : 'Something went wrong, please try again later'}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={retryPerformance}
-                            disabled={performanceStatus === 'loading'}
-                            className="mt-3 inline-flex items-center gap-2 text-sm font-bold text-[#0070e0] transition hover:underline active:scale-95 disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            <RefreshCw size={14} className={performanceStatus === 'loading' ? 'animate-spin' : ''} />
-                            Retry
-                          </button>
-                        </>
+                        <div className="mt-4">
+                          <p className="text-2xl font-bold text-[#0c0c0d]">{card.value}</p>
+                          <p className="mt-2 text-[12px] font-semibold leading-5 text-[#687173]">{card.detail}</p>
+                        </div>
                       )}
                     </article>
                 ))}
@@ -1986,8 +2214,8 @@ function MiniAppPayPalWalletServicePage({ service }) {
                   <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Activity filters">
                     {[
                       { id: 'all', label: 'All' },
-                      { id: 'payments', label: 'Payments' },
-                      { id: 'bank', label: 'Bank' }
+                      { id: 'invoice', label: 'Invoices' },
+                      { id: 'payout', label: 'Payouts' }
                     ].map((filter) => (
                       <button
                         key={filter.id}
@@ -1995,6 +2223,8 @@ function MiniAppPayPalWalletServicePage({ service }) {
                         onClick={() => {
                           setActivityFilter(filter.id);
                           setSelectedActivity(null);
+                          setActivityCursor(null);
+                          setActivityCursorHistory([]);
                         }}
                         className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${
                           activityFilter === filter.id
@@ -2006,16 +2236,35 @@ function MiniAppPayPalWalletServicePage({ service }) {
                         {filter.label}
                       </button>
                     ))}
+                    <label className="min-w-[220px] flex-1 sm:max-w-[320px]">
+                      <span className="sr-only">Search PayPal activity</span>
+                      <input
+                        type="search"
+                        value={activitySearch}
+                        onChange={(event) => {
+                          setActivitySearch(event.target.value);
+                          setSelectedActivity(null);
+                          setActivityCursor(null);
+                          setActivityCursorHistory([]);
+                        }}
+                        placeholder="Search PayPal activity"
+                        className="h-9 w-full rounded-full border border-[#d6d9dc] px-4 text-xs font-semibold outline-none focus:border-[#0070e0] focus:ring-2 focus:ring-[#0070e0]/20"
+                      />
+                    </label>
                   </div>
                 </div>
-                <Link to="/miniapp/services/paypal/activity" className="text-sm font-bold text-[#0070e0] hover:underline">
+                <Link to="/miniapp/services/paypal/transactions" className="text-sm font-bold text-[#0070e0] hover:underline">
                   View Activity
                 </Link>
               </div>
-              <div className="mt-4 overflow-x-auto overflow-y-hidden rounded-xl border border-[#e0e3e7] bg-white">
+              <div className="mt-4 hidden overflow-x-auto overflow-y-hidden rounded-xl border border-[#e0e3e7] bg-white md:block">
                 <table className="w-full min-w-[680px] border-separate border-spacing-0 text-left text-sm">
                   <tbody>
-                    {activityRows.map((row) => (
+                    {activityLoading ? (
+                      <tr>
+                        <td colSpan="5" className="px-5 py-8 text-center text-sm font-semibold text-[#687173]">Loading PayPal activity…</td>
+                      </tr>
+                    ) : activityRows.map((row) => (
                       <tr
                         key={row.id}
                         onClick={() => setSelectedActivity(row)}
@@ -2037,6 +2286,82 @@ function MiniAppPayPalWalletServicePage({ service }) {
                   </tbody>
                 </table>
               </div>
+              <div className="mt-4 grid gap-3 md:hidden" aria-label="PayPal activity cards">
+                {activityLoading ? (
+                  <div className="rounded-xl border border-[#e0e3e7] bg-white px-5 py-8 text-center text-sm font-semibold text-[#687173]">Loading PayPal activity…</div>
+                ) : activityRows.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    onClick={() => setSelectedActivity(row)}
+                    className="w-full rounded-xl border border-[#e0e3e7] bg-white p-4 text-left shadow-[0_1px_2px_rgba(0,0,0,0.06)] transition hover:border-[#0070e0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070e0]"
+                    aria-label={`View ${row.type} ${row.name}`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold uppercase tracking-wide text-[#687173]">{row.type}</p>
+                        <p className="mt-1 truncate text-sm font-bold text-[#0c0c0d]">{row.name}</p>
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-bold ${
+                        row.status === 'Completed' ? 'bg-[#e8f8f0] text-[#137333]' : 'bg-[#fff6e5] text-[#8a5300]'
+                      }`}>
+                        {row.status}
+                      </span>
+                    </div>
+                    <div className="mt-4 flex items-end justify-between gap-3">
+                      <span className="text-xs font-semibold text-[#687173]">{row.date}</span>
+                      <span className="text-sm font-bold text-[#0c0c0d]">{row.amount}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+              {!activityLoading && !activityPageState.error && !paypalDashboardState.error && !activityRows.length ? (
+                <div className="mt-4 rounded-xl border border-[#e0e3e7] bg-white px-5 py-8 text-center">
+                  <Activity size={24} className="mx-auto text-[#687173]" />
+                  <p className="mt-3 text-sm font-bold text-[#2c2e2f]">No PayPal activity matches this view.</p>
+                  <p className="mt-1 text-xs font-semibold text-[#687173]">Try another filter or clear the search.</p>
+                </div>
+              ) : null}
+              {activityPageState.error ? (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f0c6bd] bg-[#fff7f5] p-4" role="alert">
+                  <p className="text-sm font-semibold text-[#8f2b0f]">{activityPageState.error}</p>
+                  <button
+                    type="button"
+                    onClick={() => setActivityReloadKey((value) => value + 1)}
+                    className="text-sm font-bold text-[#0070e0] hover:underline"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : null}
+              {activityPageState.pagination ? (
+                <div className="mt-3 flex flex-wrap items-center justify-end gap-3 text-sm font-bold text-[#003087]" aria-label="PayPal activity pagination">
+                  <button
+                    type="button"
+                    disabled={!activityCursorHistory.length || activityLoading}
+                    onClick={() => {
+                      const previousCursor = activityCursorHistory[activityCursorHistory.length - 1] || null;
+                      setActivityCursorHistory((history) => history.slice(0, -1));
+                      setActivityCursor(previousCursor);
+                    }}
+                    className="rounded-full border border-[#d6d9dc] px-4 py-2 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Previous
+                  </button>
+                  <span className="text-xs text-[#687173]">{activityPageState.pagination.returned || 0} record(s)</span>
+                  <button
+                    type="button"
+                    disabled={!activityPageState.pagination.has_next_page || activityLoading}
+                    onClick={() => {
+                      setActivityCursorHistory((history) => [...history, activityCursor]);
+                      setActivityCursor(activityPageState.pagination.next_cursor || null);
+                    }}
+                    className="rounded-full border border-[#0070e0] px-4 py-2 text-[#0070e0] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Next
+                  </button>
+                </div>
+              ) : null}
               {selectedActivity ? (
                 <div className="mt-4 rounded-xl border border-[#d6d9dc] bg-[#f7f9fa] p-4">
                   <div className="flex items-start justify-between gap-3">
@@ -2056,7 +2381,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
                   <p className="mt-3 text-sm font-semibold leading-6 text-[#687173]">{selectedActivity.note}</p>
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                     <span className="text-base font-bold text-[#0c0c0d]">{selectedActivity.amount}</span>
-                    <Link to="/miniapp/services/paypal/activity" className="text-sm font-bold text-[#0070e0] hover:underline">
+                    <Link to="/miniapp/services/paypal/transactions" className="text-sm font-bold text-[#0070e0] hover:underline">
                       Open details
                     </Link>
                   </div>
@@ -2064,7 +2389,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
               ) : null}
             </section>
 
-            <section className="mt-10 min-w-0 rounded-xl border border-[#e0e3e7] bg-[#f7f9fa] p-4 sm:p-5">
+            <section ref={sandboxOperationsRef} className="mt-10 min-w-0 rounded-xl border border-[#e0e3e7] bg-[#f7f9fa] p-4 sm:p-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <p className="text-sm font-bold uppercase text-[#687173]">Sandbox operations</p>
@@ -2083,7 +2408,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
                   <div>
                     <p className="text-sm font-bold text-[#0c0c0d]">Sandbox API readiness</p>
                     <p className="mt-1 max-w-3xl text-xs font-semibold leading-5 text-[#687173]">
-                      Backend contract mirrors the PayPal Sandbox API paths configured in Transferly. The records shown in this demo surface remain visibly marked as sandbox/test until a connected backend response is loaded.
+                    The readiness cards below are sourced from the current Transferly PayPal provider response. Secret values and raw provider payloads are never rendered here.
                     </p>
                   </div>
                   <span className="rounded-full bg-[#e8f8f0] px-3 py-1 text-xs font-bold text-[#137333]">
@@ -2091,7 +2416,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
                   </span>
                 </div>
                 <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                  {paypalSandboxApiChecks.map((check) => (
+                  {readinessChecks.map((check) => (
                     <article key={check.label} className="rounded-lg border border-[#e0e3e7] bg-[#f7f9fa] p-3">
                       <div className="flex items-center justify-between gap-2">
                         <p className="text-sm font-bold text-[#0c0c0d]">{check.label}</p>
@@ -3044,7 +3369,7 @@ function MiniAppPayPalWalletServicePage({ service }) {
                   Build It
                 </button>
                 <Link
-                  to="/miniapp/services/paypal/mail?mode=custom-mail"
+                  to="/miniapp/studio?type=email&service=paypal&mode=custom-mail"
                   className="inline-flex h-10 items-center justify-center text-base font-bold text-[#0070e0] transition hover:underline active:scale-95"
                 >
                   Customize
@@ -3203,6 +3528,73 @@ function MiniAppPayPalWalletServicePage({ service }) {
           </section>
         ) : null}
       </main>
+
+      <BottomSheet
+        open={mobileMoneySheetOpen}
+        onClose={() => setMobileMoneySheetOpen(false)}
+        title="Manage sandbox money"
+        description="Choose a test-wallet task. These actions stay in Transferly's PayPal sandbox workspace."
+        closeLabel="Close Manage money"
+        panelClassName="max-h-[min(720px,calc(var(--tg-viewport-stable-height,100dvh)-24px))] overflow-y-auto border-[#d6d9dc] bg-white text-[#0c0c0d]"
+      >
+        <div className="grid gap-2">
+          {paypalOperationTabs.map((tab) => {
+            const Icon = tab.icon;
+            const descriptions = {
+              send: 'Validate a recipient and send a sandbox payment.',
+              invoices: 'Create, send, and reconcile test invoices.',
+              payouts: 'Prepare a sandbox payout batch for review.',
+              tracking: 'Find a sandbox payment or payout reference.'
+            };
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => openSandboxOperation(tab.id)}
+                className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-[#e0e3e7] bg-white p-3 text-left transition hover:border-[#0070e0] hover:bg-[#f5faff] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070e0]"
+                aria-label={`Open ${tab.label} sandbox flow`}
+              >
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#eef6ff] text-[#0070e0]">
+                  <Icon size={19} aria-hidden="true" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-bold text-[#003087]">{tab.label}</span>
+                  <span className="mt-0.5 block text-xs font-semibold leading-5 text-[#687173]">{descriptions[tab.id]}</span>
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMoneySheetOpen(false);
+              window.requestAnimationFrame(() => activityRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+            }}
+            className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-[#e0e3e7] bg-white p-3 text-left transition hover:border-[#0070e0] hover:bg-[#f5faff] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070e0]"
+          >
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#eef6ff] text-[#0070e0]">
+              <Activity size={19} aria-hidden="true" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-bold text-[#003087]">Review activity</span>
+              <span className="mt-0.5 block text-xs font-semibold leading-5 text-[#687173]">See recent invoices and payouts in compact wallet cards.</span>
+            </span>
+          </button>
+          <Link
+            to="/miniapp/wallet?service=paypal"
+            onClick={() => setMobileMoneySheetOpen(false)}
+            className="flex min-h-16 items-center gap-3 rounded-xl border border-[#e0e3e7] bg-white p-3 text-left transition hover:border-[#0070e0] hover:bg-[#f5faff] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0070e0]"
+          >
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#eef6ff] text-[#0070e0]">
+              <WalletCards size={19} aria-hidden="true" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-sm font-bold text-[#003087]">Transferly wallet</span>
+              <span className="mt-0.5 block text-xs font-semibold leading-5 text-[#687173]">Manage the internal ledger balance separately from provider data.</span>
+            </span>
+          </Link>
+        </div>
+      </BottomSheet>
 
       <footer className="border-t border-[#e0e3e7] bg-[#f7f9fa]">
         <div className="mx-auto max-w-[1180px] px-4 py-8 text-sm sm:px-6">
@@ -4350,7 +4742,9 @@ export default function MiniAppPage() {
                 <ProviderWorkspaceFoundation slug={activeServiceSlug} lane={activeProviderLane} />
               </React.Suspense>
             )
-            : <MiniAppServiceDetail slug={activeServiceSlug} profile={profile} config={config} />
+            : activeServiceSlug === 'paypal' && activeService
+              ? <MiniAppPayPalWalletServicePage service={activeService} />
+              : <MiniAppServiceDetail slug={activeServiceSlug} profile={profile} config={config} />
           : <ServicesSection />
       ) : null}
       {activeSection === 'studio' ? (

@@ -18,6 +18,13 @@
 - Do not expose PayPal secrets, bearer tokens, webhook headers, or raw event payloads in logs.
 - Do not commit real `.env` files, production SQLite data, tokens, or service-role keys.
 
+## Public Reference Research
+- For a request to match, recreate, or improve a feature based on a public product, repository, SDK, or design system, first inspect relevant public reference repositories and official documentation before implementing.
+- Use references to understand user flows, component composition, responsive behavior, and test patterns; do not copy source code, proprietary assets, credentials, or branding wholesale.
+- Prefer official documentation and maintained upstream repositories. Record the concrete reference and the adaptation rationale in the final report when it materially shaped the change.
+- Keep Transferly's domain model, accessibility standards, security defaults, and internal ledger/provider boundaries authoritative when a reference conflicts with them.
+- Skip external reference research only when the request is a local bug fix or the user explicitly asks not to browse; state that choice when it is material.
+
 ## Skill Selection Guide
 
 Use the task-specific skill from `.cline/skills/` (also available through the `.codex/skills` compatibility bridge) when it matches the work:

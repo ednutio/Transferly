@@ -24,28 +24,28 @@ import {
 export const paypalWalletQuickAccessItems = [
   { label: 'Business Tools', to: '/miniapp/services/paypal', icon: Layers3 },
   { label: 'Invoicing', to: '/miniapp/services/paypal/invoices', icon: Receipt },
-  { label: 'Request money', to: '/miniapp/services/paypal/mail', icon: CreditCard },
+  { label: 'Request money', to: '/miniapp/services/paypal/invoices?action=create', icon: CreditCard },
   { label: 'Send money', to: '/miniapp/services/paypal/payouts', icon: Send },
   { label: 'PayPal.Me', to: '/miniapp/services/paypal/settings', icon: UserRound },
   { label: 'PayPal Checkout', to: '/miniapp/services/paypal/developer', icon: ShieldCheck },
   { label: 'PayPal Working Capital', to: '/miniapp/wallet?service=paypal', icon: WalletCards },
-  { label: 'Payment Links & Buttons', to: '/miniapp/services/paypal/payment-links', icon: Copy },
+  { label: 'Payment Links & Buttons', to: '/miniapp/services/paypal/invoices?action=payment-link', icon: Copy },
   { label: 'Business Debit Card', to: '/miniapp/wallet?service=paypal', icon: CreditCard },
-  { label: 'Store Sync', to: '/miniapp/services/paypal/activity', icon: History }
+  { label: 'Store Sync', to: '/miniapp/services/paypal/transactions', icon: History }
 ];
 
 export const paypalWalletMailTasks = [
   {
     label: 'Custom Mail',
     body: 'Build PayPal flash mail with custom recipient, amount, note, and delivery context.',
-    to: '/miniapp/services/paypal/mail?mode=custom-mail',
+    to: '/miniapp/studio?type=email&service=paypal&mode=custom-mail',
     icon: FileText,
     badge: 'Flash'
   },
   {
     label: 'Deposit Mail',
     body: 'Prepare a deposit notification path with PayPal-specific payment and funding fields.',
-    to: '/miniapp/services/paypal/mail?mode=deposit-mail',
+    to: '/miniapp/studio?type=email&service=paypal&mode=deposit-mail',
     icon: CreditCard,
     badge: 'Deposit'
   },
@@ -65,20 +65,6 @@ export const paypalWalletMailTasks = [
   }
 ];
 
-export const paypalWalletPerformanceCards = [
-  { label: 'Total sales volume', value: '$11,500.00', trend: '+12%', to: '/miniapp/analytics?provider=paypal&metric=sales-volume' },
-  { label: 'Average order value', value: '$287.50', trend: '+4%', to: '/miniapp/analytics?provider=paypal&metric=orders' },
-  { label: 'Total customers', value: '42', trend: '+8', to: '/miniapp/analytics?provider=paypal&metric=customers' },
-  { label: 'Total sales count', value: '40', trend: '+6', to: '/miniapp/analytics?provider=paypal&metric=sales-count' }
-];
-
-export const paypalWalletActivityRows = [
-  { id: 'act-1000', date: '5/14/26, 4:00 PM', type: 'Payment to', name: 'Customer account', amount: '$1,000.00 USD', status: 'Completed', category: 'payments', note: 'Payment link checkout captured and available in balance.' },
-  { id: 'act-550', date: '5/4/26, 7:23 AM', type: 'Payment to', name: 'Recipient account', amount: '$550.00 USD', status: 'Pending', category: 'payments', note: 'Recipient payment is being reviewed before release.' },
-  { id: 'act-withdraw-500', date: '5/4/26, 7:01 AM', type: 'Withdraw from', name: 'Bank Account', amount: '$500.00 USD', status: 'Completed', category: 'bank', note: 'Bank withdrawal settled to the linked operating account.' },
-  { id: 'act-transfer-500', date: '5/4/26, 7:00 AM', type: 'Transfer to', name: 'Bank Account', amount: '$500.00 USD', status: 'Completed', category: 'bank', note: 'Balance transfer created from the wallet dashboard.' }
-];
-
 export const paypalWalletDeveloperTasks = [
   { label: 'API credentials', to: '/miniapp/services/paypal/developer', detail: 'Client status and setup checks' },
   { label: 'Webhooks', to: '/miniapp/services/paypal/developer', detail: 'Delivery health, replay, and dead-letter recovery' },
@@ -88,28 +74,28 @@ export const paypalWalletDeveloperTasks = [
 
 export const paypalWalletMenuItems = [
   { label: 'Home', to: '/miniapp/services/paypal', icon: Gauge },
-  { label: 'Activity', to: '/miniapp/services/paypal/activity', icon: Activity, hasPanel: true },
-  { label: 'Sales', to: '/miniapp/services/paypal/activity', icon: BarChart3, hasPanel: true },
+  { label: 'Activity', to: '/miniapp/services/paypal/transactions', icon: Activity, hasPanel: true },
+  { label: 'Sales', to: '/miniapp/services/paypal/transactions', icon: BarChart3, hasPanel: true },
   { label: 'Finance', to: '/miniapp/wallet?service=paypal', icon: WalletCards, hasPanel: true },
   { label: 'Operations', to: '/miniapp/services/paypal/settings', icon: ShieldCheck, hasPanel: true },
-  { label: 'Pay & Get Paid', to: '/miniapp/services/paypal/payment-links', icon: Send, hasPanel: true },
+  { label: 'Pay & Get Paid', to: '/miniapp/services/paypal/invoices?action=create', icon: Send, hasPanel: true },
   { label: 'Business Tools', to: '/miniapp/services/paypal', icon: Sparkles },
   { label: 'Developer', to: '/miniapp/services/paypal/developer', icon: ShieldCheck },
   { label: 'Profile', to: '/miniapp/profile', icon: UserRound },
   { label: 'Settings', to: '/miniapp/services/paypal/settings', icon: Settings },
-  { label: 'Message Center (0)', to: '/miniapp/services/paypal/activity', icon: Bell },
+  { label: 'Message Center (0)', to: '/miniapp/services/paypal/transactions', icon: Bell },
   { label: 'Help', to: '/miniapp/support', icon: LifeBuoy },
   { label: 'Log out', to: '/miniapp', icon: ArrowLeft }
 ];
 
 export const paypalWalletMenuPanels = {
   Activity: [
-    { label: 'All transactions', to: '/miniapp/services/paypal/activity' },
-    { label: 'Statements', to: '/miniapp/services/paypal/activity?view=statements' },
-    { label: 'Disputes', to: '/miniapp/services/paypal/activity?view=disputes' }
+    { label: 'All transactions', to: '/miniapp/services/paypal/transactions' },
+    { label: 'Statements', to: '/miniapp/services/paypal/transactions?view=statements' },
+    { label: 'Disputes', to: '/miniapp/services/paypal/disputes' }
   ],
   Sales: [
-    { label: 'Sales insights', to: '/miniapp/services/paypal/activity?view=sales' },
+    { label: 'Sales insights', to: '/miniapp/services/paypal/transactions?view=sales' },
     { label: 'Customer list', to: '/miniapp/clients?provider=paypal' },
     { label: 'Reports', to: '/miniapp/analytics?provider=paypal&view=sales' }
   ],
@@ -125,25 +111,25 @@ export const paypalWalletMenuPanels = {
   ],
   'Pay & Get Paid': [
     { label: 'Create an Invoice', to: '/miniapp/services/paypal/invoices?action=create' },
-    { label: 'Request Money', to: '/miniapp/services/paypal/mail?mode=custom-mail' },
-    { label: 'PayPal.Me', to: '/miniapp/services/paypal/payment-links?type=paypal-me' },
-    { label: 'QR Code', to: '/miniapp/services/paypal/payment-links?format=qr' },
+    { label: 'Request Money', to: '/miniapp/services/paypal/invoices?action=create' },
+    { label: 'PayPal.Me', to: '/miniapp/services/paypal/settings' },
+    { label: 'QR Code', to: '/miniapp/services/paypal/invoices?action=qr' },
     { label: 'Virtual Terminal', to: '/miniapp/ops?provider=paypal&tool=terminal' },
-    { label: 'Payment Links and Buttons', to: '/miniapp/services/paypal/payment-links' },
-    { label: 'Shopping Cart Buttons', to: '/miniapp/services/paypal/payment-links?type=cart' },
+    { label: 'Payment Links and Buttons', to: '/miniapp/services/paypal/invoices?action=payment-link' },
+    { label: 'Shopping Cart Buttons', to: '/miniapp/services/paypal/invoices?action=payment-link' },
     { label: 'Send Money', to: '/miniapp/services/paypal/payouts' },
     { label: 'Payouts', to: '/miniapp/services/paypal/payouts' },
-    { label: 'Payment links', to: '/miniapp/services/paypal/payment-links' },
-    { label: 'Custom mail', to: '/miniapp/services/paypal/mail?mode=custom-mail' },
-    { label: 'Deposit mail', to: '/miniapp/services/paypal/mail?mode=deposit-mail' }
+    { label: 'Payment links', to: '/miniapp/services/paypal/invoices?action=payment-link' },
+    { label: 'Custom mail', to: '/miniapp/studio?type=email&service=paypal&mode=custom-mail' },
+    { label: 'Deposit mail', to: '/miniapp/studio?type=email&service=paypal&mode=deposit-mail' }
   ]
 };
 
 export const paypalWalletCreateItems = [
-  { label: 'P2P Request', to: '/miniapp/services/paypal/mail?mode=custom-mail', icon: UserRound },
+  { label: 'P2P Request', to: '/miniapp/services/paypal/invoices?action=create', icon: UserRound },
   { label: 'Invoice', to: '/miniapp/services/paypal/invoices', icon: Receipt },
-  { label: 'Payment Link or Button', to: '/miniapp/services/paypal/payment-links', icon: Copy },
-  { label: 'QR Code', to: '/miniapp/services/paypal/payment-links?format=qr', icon: Smartphone },
+  { label: 'Payment Link or Button', to: '/miniapp/services/paypal/invoices?action=payment-link', icon: Copy },
+  { label: 'QR Code', to: '/miniapp/services/paypal/invoices?action=qr', icon: Smartphone },
   { label: 'P2P Payment', to: '/miniapp/services/paypal/payouts', icon: Send },
   { label: 'Transfer to Bank', to: '/miniapp/wallet?service=paypal', icon: CreditCard }
 ];
