@@ -91,6 +91,7 @@ const { telegramRepository } = require('../repositories/telegramRepository');
 const { testimonialRepository } = require('../repositories/testimonialRepository');
 const { userRepository } = require('../repositories/userRepository');
 const { webhookEventRepository } = require('../repositories/webhookEventRepository');
+const { paymentProviderTransactionRepository } = require('../repositories/paymentProviderTransactionRepository');
 const { catalogueService } = require('../services/catalogueService');
 const { opsService } = require('../services/opsService');
 const { orderService } = require('../services/orderService');
@@ -244,6 +245,17 @@ function createPaystackSignature(payload, secret = process.env.PAYSTACK_SECRET_K
 
 function createFlutterwaveHash(secret = process.env.FLUTTERWAVE_WEBHOOK_SECRET) {
   return secret;
+}
+
+function paypalWebhookHeaders(overrides = {}) {
+  return {
+    'paypal-auth-algo': 'SHA256withRSA',
+    'paypal-cert-url': 'https://api-m.sandbox.paypal.com/certs/test.pem',
+    'paypal-transmission-id': `paypal-transmission-${Date.now()}`,
+    'paypal-transmission-sig': 'valid-paypal-signature',
+    'paypal-transmission-time': new Date().toISOString(),
+    ...overrides
+  };
 }
 
 function installFetchStub() {
@@ -666,7 +678,10 @@ function installFetchStub() {
     }
 
     if (pathname === '/v1/notifications/verify-webhook-signature' && init.method === 'POST') {
-      return jsonResponse({ verification_status: 'SUCCESS' });
+      const verification = init.body ? JSON.parse(init.body) : {};
+      return jsonResponse({
+        verification_status: verification.transmission_sig === 'bad-paypal-signature' ? 'FAILURE' : 'SUCCESS'
+      });
     }
 
     if (pathname === '/v1/payments/payouts' && init.method === 'POST') {
@@ -893,6 +908,7 @@ async function resetDatabase() {
     DELETE FROM telegram_accounts;
     DELETE FROM risk_flags;
     DELETE FROM payment_ops_issues;
+    DELETE FROM payment_provider_transactions;
     DELETE FROM ledger_entries;
     DELETE FROM email_dispatches;
     DELETE FROM referral_events;
@@ -1033,7 +1049,7 @@ describe('API integration flows', () => {
 
     const body = response.json();
     assert.equal(body.ok, true);
-    assert.equal(body.contractVersion, '2026-07-client-health-v1');
+    assert.equal(body.contractVersion, '2026-08-client-health-v2');
     assert.equal(body.api.available, true);
     assert.equal(body.auth.telegramMiniApp.enabled, true);
     assert.equal(body.auth.telegramMiniApp.launchUrlConfigured, true);
@@ -1072,7 +1088,7 @@ describe('API integration flows', () => {
     assert.equal(clientHealthResponse.headers['access-control-allow-origin'], 'https://mini.transferly.test');
     const clientBody = clientHealthResponse.json();
     assert.equal(clientBody.ok, true);
-    assert.equal(clientBody.contractVersion, '2026-07-client-health-v1');
+    assert.equal(clientBody.contractVersion, '2026-08-client-health-v2');
     assert.equal(clientBody.api.available, true);
     assert.ok(clientBody.requestId);
   });
@@ -1175,8 +1191,8 @@ describe('API integration flows', () => {
       headers: bearerHeaders(adminToken)
     });
 
-    assert.equal(adminSessionResponse.status, 200);
-    assert.equal(adminSessionResponse.json().user.id, 'demo-user');
+    assert.equal(adminSessionResponse.status, 401);
+    assert.equal(adminSessionResponse.json().code, 'USER_AUTH_REQUIRED');
   });
 
   test('GET /api/services/:slug/command-center requires user auth and returns service lane metrics', async () => {
@@ -1705,8 +1721,8 @@ describe('API integration flows', () => {
       headers: jsonHeaders(restrictedPayload, bearerHeaders(adminToken)),
       body: restrictedPayload
     });
-    assert.equal(adminRestrictedResponse.status, 200);
-    assert.equal(adminRestrictedResponse.json().ready, true);
+    assert.equal(adminRestrictedResponse.status, 401);
+    assert.equal(adminRestrictedResponse.json().code, 'USER_AUTH_REQUIRED');
 
     const schemaService = await serviceRepository.upsert({
       slug: 'validated-order-schema',
@@ -3103,6 +3119,226 @@ describe('API integration flows', () => {
     assert.equal(preview.line_items.length, 1);
     assert.equal(preview.hosted_link_will_be_created, true);
     assert.equal(sandboxInvoices.size, 0);
+  });
+
+  test('PayPal webhook ingestion verifies, deduplicates, settles matched invoice payment, and links provider transaction', async () => {
+    const invoice = await invoiceRepository.create({
+      userId: 'demo-user',
+      paypalInvoiceId: 'PAYPAL-WEBHOOK-INV-1',
+      invoiceNumber: 'INV-PAYPAL-WEBHOOK-1',
+      status: 'SENT',
+      amountCents: 2500,
+      currencyCode: 'USD',
+      recipientEmail: 'buyer@example.com',
+      invoiceUrl: 'https://www.sandbox.paypal.com/invoice/p/#PAYPAL-WEBHOOK-INV-1',
+      paypalDetails: {},
+      metadata: { provider: 'paypal' }
+    });
+    const event = {
+      id: 'WH-PAYPAL-PAID-1',
+      event_type: 'INVOICING.INVOICE.PAID',
+      resource_type: 'invoice',
+      create_time: '2026-08-10T12:00:00Z',
+      resource: {
+        id: 'PAYPAL-CAPTURE-1',
+        invoice_id: invoice.paypalInvoiceId,
+        status: 'PAID',
+        amount: { value: '25.00', currency_code: 'USD' },
+        payer: { email_address: 'buyer@example.com' }
+      }
+    };
+    const payload = JSON.stringify(event);
+
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paypal',
+      headers: jsonHeaders(payload, paypalWebhookHeaders({ 'paypal-transmission-id': 'paypal-transmission-paid-1' })),
+      body: payload
+    });
+
+    assert.equal(response.status, 202);
+    assert.equal(response.json().duplicate, false);
+    const webhookEvent = await webhookEventRepository.findByEventId(event.id);
+    assert.equal(webhookEvent.status, 'PROCESSED');
+
+    const updatedInvoice = await invoiceRepository.findById(invoice.id);
+    assert.equal(updatedInvoice.status, 'PAID');
+    assert.equal(updatedInvoice.metadata.payment_verification.status, 'MATCHED');
+
+    const ledgerRows = await db.all(
+      `SELECT * FROM ledger_entries WHERE reference_type = 'INVOICE' AND reference_id = ? AND type = 'INVOICE_PENDING_CREDIT'`,
+      [invoice.id]
+    );
+    assert.equal(ledgerRows.length, 1);
+    assert.equal(ledgerRows[0].external_reference, event.id);
+
+    const transaction = await paymentProviderTransactionRepository.findByEventId('paypal', event.id);
+    assert.equal(transaction.providerTransactionId, 'PAYPAL-CAPTURE-1');
+    assert.equal(transaction.verificationStatus, 'VERIFIED_WEBHOOK');
+    assert.equal(transaction.matchStatus, 'MATCHED');
+    assert.equal(transaction.matchResult.amount_matches, true);
+
+    const duplicate = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paypal',
+      headers: jsonHeaders(payload, paypalWebhookHeaders({ 'paypal-transmission-id': 'paypal-transmission-paid-duplicate' })),
+      body: payload
+    });
+
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.json().duplicate, true);
+    const ledgerRowsAfterDuplicate = await db.all(
+      `SELECT * FROM ledger_entries WHERE reference_type = 'INVOICE' AND reference_id = ? AND type = 'INVOICE_PENDING_CREDIT'`,
+      [invoice.id]
+    );
+    assert.equal(ledgerRowsAfterDuplicate.length, 1);
+  });
+
+  test('PayPal webhook rejects invalid signatures before invoice or ledger mutation', async () => {
+    const invoice = await invoiceRepository.create({
+      userId: 'demo-user',
+      paypalInvoiceId: 'PAYPAL-WEBHOOK-INV-BAD-SIG',
+      invoiceNumber: 'INV-PAYPAL-WEBHOOK-BAD-SIG',
+      status: 'SENT',
+      amountCents: 2500,
+      currencyCode: 'USD',
+      recipientEmail: 'buyer@example.com',
+      invoiceUrl: 'https://www.sandbox.paypal.com/invoice/p/#PAYPAL-WEBHOOK-INV-BAD-SIG',
+      paypalDetails: {},
+      metadata: { provider: 'paypal' }
+    });
+    const event = {
+      id: 'WH-PAYPAL-BAD-SIG-1',
+      event_type: 'INVOICING.INVOICE.PAID',
+      resource_type: 'invoice',
+      resource: {
+        id: 'PAYPAL-CAPTURE-BAD-SIG-1',
+        invoice_id: invoice.paypalInvoiceId,
+        status: 'PAID',
+        amount: { value: '25.00', currency_code: 'USD' }
+      }
+    };
+    const payload = JSON.stringify(event);
+
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paypal',
+      headers: jsonHeaders(payload, paypalWebhookHeaders({
+        'paypal-transmission-id': 'paypal-transmission-bad-sig-1',
+        'paypal-transmission-sig': 'bad-paypal-signature'
+      })),
+      body: payload
+    });
+
+    assert.equal(response.status, 400);
+    const webhookEvent = await webhookEventRepository.findByEventId(event.id);
+    assert.equal(webhookEvent.status, 'REJECTED');
+    const updatedInvoice = await invoiceRepository.findById(invoice.id);
+    assert.equal(updatedInvoice.status, 'SENT');
+    const ledgerRows = await db.all('SELECT * FROM ledger_entries WHERE reference_id = ?', [invoice.id]);
+    assert.equal(ledgerRows.length, 0);
+  });
+
+  test('PayPal webhook records mismatched payment evidence for review without ledger credit', async () => {
+    const invoice = await invoiceRepository.create({
+      userId: 'demo-user',
+      paypalInvoiceId: 'PAYPAL-WEBHOOK-INV-MISMATCH',
+      invoiceNumber: 'INV-PAYPAL-WEBHOOK-MISMATCH',
+      status: 'SENT',
+      amountCents: 2500,
+      currencyCode: 'USD',
+      recipientEmail: 'buyer@example.com',
+      invoiceUrl: 'https://www.sandbox.paypal.com/invoice/p/#PAYPAL-WEBHOOK-INV-MISMATCH',
+      paypalDetails: {},
+      metadata: { provider: 'paypal' }
+    });
+    const event = {
+      id: 'WH-PAYPAL-MISMATCH-1',
+      event_type: 'INVOICING.INVOICE.PAID',
+      resource_type: 'invoice',
+      resource: {
+        id: 'PAYPAL-CAPTURE-MISMATCH-1',
+        invoice_id: invoice.paypalInvoiceId,
+        status: 'PAID',
+        amount: { value: '26.00', currency_code: 'USD' }
+      }
+    };
+    const payload = JSON.stringify(event);
+
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paypal',
+      headers: jsonHeaders(payload, paypalWebhookHeaders({ 'paypal-transmission-id': 'paypal-transmission-mismatch-1' })),
+      body: payload
+    });
+
+    assert.equal(response.status, 202);
+    const updatedInvoice = await invoiceRepository.findById(invoice.id);
+    assert.equal(updatedInvoice.status, 'SENT');
+    assert.equal(updatedInvoice.metadata.payment_verification.status, 'NEEDS_REVIEW');
+    const transaction = await paymentProviderTransactionRepository.findByEventId('paypal', event.id);
+    assert.equal(transaction.matchStatus, 'NEEDS_REVIEW');
+    assert.equal(transaction.matchResult.amount_matches, false);
+    const ledgerRows = await db.all('SELECT * FROM ledger_entries WHERE reference_id = ?', [invoice.id]);
+    assert.equal(ledgerRows.length, 0);
+  });
+
+  test('PayPal out-of-order paid webhook for cancelled invoice is linked for review without mutation', async () => {
+    const invoice = await invoiceRepository.create({
+      userId: 'demo-user',
+      paypalInvoiceId: 'PAYPAL-WEBHOOK-INV-CANCELLED',
+      invoiceNumber: 'INV-PAYPAL-WEBHOOK-CANCELLED',
+      status: 'CANCELLED',
+      amountCents: 2500,
+      currencyCode: 'USD',
+      recipientEmail: 'buyer@example.com',
+      invoiceUrl: 'https://www.sandbox.paypal.com/invoice/p/#PAYPAL-WEBHOOK-INV-CANCELLED',
+      paypalDetails: {},
+      metadata: { provider: 'paypal' },
+      cancelledAt: '2026-08-10T11:00:00.000Z'
+    });
+    const event = {
+      id: 'WH-PAYPAL-OUT-OF-ORDER-1',
+      event_type: 'INVOICING.INVOICE.PAID',
+      resource_type: 'invoice',
+      resource: {
+        id: 'PAYPAL-CAPTURE-OUT-OF-ORDER-1',
+        invoice_id: invoice.paypalInvoiceId,
+        status: 'PAID',
+        amount: { value: '25.00', currency_code: 'USD' }
+      }
+    };
+    const payload = JSON.stringify(event);
+
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paypal',
+      headers: jsonHeaders(payload, paypalWebhookHeaders({ 'paypal-transmission-id': 'paypal-transmission-out-of-order-1' })),
+      body: payload
+    });
+
+    assert.equal(response.status, 202);
+    const updatedInvoice = await invoiceRepository.findById(invoice.id);
+    assert.equal(updatedInvoice.status, 'CANCELLED');
+    const transaction = await paymentProviderTransactionRepository.findByEventId('paypal', event.id);
+    assert.equal(transaction.matchStatus, 'NEEDS_REVIEW');
+    assert.equal(transaction.matchResult.reason, 'terminal_invoice_status');
+    const ledgerRows = await db.all('SELECT * FROM ledger_entries WHERE reference_id = ?', [invoice.id]);
+    assert.equal(ledgerRows.length, 0);
+  });
+
+  test('PayPal malformed webhook payloads are rejected without persistence', async () => {
+    const payload = JSON.stringify({ event_type: 'INVOICING.INVOICE.PAID', resource: {} });
+    const response = await injectRequest(app, {
+      method: 'POST',
+      url: '/webhooks/paypal',
+      headers: jsonHeaders(payload, paypalWebhookHeaders({ 'paypal-transmission-id': 'paypal-transmission-malformed-1' })),
+      body: payload
+    });
+
+    assert.equal(response.status, 400);
+    const rows = await db.all('SELECT * FROM webhook_events');
+    assert.equal(rows.length, 0);
   });
 
   test('POST /api/invoices/preview supports configured Stripe invoice previews without provider state', async () => {
